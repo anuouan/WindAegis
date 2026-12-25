@@ -171,6 +171,32 @@ int ssh_dh_keypair_set_keys(struct dh_ctx *ctx, int peer,
         ctx->keypair[peer].priv_key = priv;
     }
     if (pub) {
+        int rc;
+        bignum one = bignum_new();
+        bignum pmin1 = bignum_new();
+        if (one == NULL || pmin1 == NULL) {
+            bignum_safe_free(one);
+            bignum_safe_free(pmin1);
+            return SSH_ERROR;
+        }
+        rc = bignum_set_word(one, 1);
+        if (rc != 1) {
+            bignum_safe_free(one);
+            bignum_safe_free(pmin1);
+            return SSH_ERROR;
+        }
+        bignum_sub(pmin1, ctx->modulus, one);
+
+        /* Validate the peer public key `x` is 1 < x < (modulus - 1) */
+        if (bignum_cmp(pub, one) <= 0 ||
+            bignum_cmp(pub, pmin1) >= 0) {
+            bignum_safe_free(one);
+            bignum_safe_free(pmin1);
+            return SSH_ERROR;
+        }
+        bignum_safe_free(one);
+        bignum_safe_free(pmin1);
+
         bignum_safe_free(ctx->keypair[peer].pub_key);
         ctx->keypair[peer].pub_key = pub;
     }
@@ -237,6 +263,11 @@ int ssh_dh_init_common(struct ssh_crypto_struct *crypto)
     struct dh_ctx *ctx = NULL;
     int rc;
 
+    /* Cleanup any previously allocated dh_ctx */
+    if (crypto->dh_ctx != NULL) {
+        ssh_dh_cleanup(crypto);
+    }
+
     ctx = calloc(1, sizeof(*ctx));
     if (ctx == NULL) {
         return SSH_ERROR;
@@ -289,8 +320,10 @@ void ssh_dh_cleanup(struct ssh_crypto_struct *crypto)
 /** @internal
  * @brief generates a secret DH parameter of at least DH_SECURITY_BITS
  *        security as well as the corresponding public key.
- * @param[out] parms a dh_kex paramters structure with preallocated bignum
+ *
+ * @param[out] params a dh_kex parameters structure with preallocated bignum
  *             where to store the parameters
+ *
  * @return SSH_OK on success, SSH_ERROR on error
  */
 int ssh_dh_keypair_gen_keys(struct dh_ctx *dh_ctx, int peer)

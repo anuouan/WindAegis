@@ -26,8 +26,8 @@ find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Network)
 # ---------------------------------------------------------------------------
 set(WT_DEPS_ROOT "C:/Users/yanguoquan/code/WindTerm-build/install"
     CACHE PATH "Install prefix containing mbedTLS and zlib headers/libraries")
-set(WT_LIBSSH_BUILD_DIR "C:/Users/yanguoquan/code/WindTerm-build/build-libssh"
-    CACHE PATH "Build directory of the WindTerm modified libssh")
+set(WT_LIBSSH_BUILD_DIR "C:/Users/yanguoquan/code/WindTerm-build/build-libssh-0.11.5"
+    CACHE PATH "Build directory of libssh 0.11.5")
 set(WT_ONIGMO_BUILD_DIR "C:/Users/yanguoquan/code/WindTerm-build/build-onigmo"
     CACHE PATH "Build directory of the WindTerm modified Onigmo")
 
@@ -198,6 +198,7 @@ target_link_libraries(windterm_demo PRIVATE
     Qt5::Network
     Qt5::Core
     ws2_32
+    iphlpapi
     advapi32
     bcrypt
     userenv

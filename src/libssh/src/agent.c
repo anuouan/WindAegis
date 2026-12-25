@@ -33,7 +33,6 @@
  *    the agent returns the signed data
  */
 
-
 #include "config.h"
 
 #include <stdlib.h>
@@ -45,6 +44,15 @@
 #include <unistd.h>
 #endif
 
+#ifndef _WIN32
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#else
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #include "libssh/agent.h"
 #include "libssh/priv.h"
 #include "libssh/socket.h"
@@ -54,24 +62,14 @@
 #include "libssh/pki.h"
 #include "libssh/bytearray.h"
 
-#ifndef _WIN32
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#else
-#include <Windows.h>
-#endif
-
-#define AGENT_MSG_MAXLEN 256 * 1024
-
 /* macro to check for "agent failure" message */
 #define agent_failed(x) \
   (((x) == SSH_AGENT_FAILURE) || ((x) == SSH_COM_AGENT2_FAILURE) || \
    ((x) == SSH2_AGENT_FAILURE))
 
-#ifndef _WIN32
-static size_t atomicio(struct ssh_agent_struct *agent, void *buf, size_t n, int do_read) {
+static uint32_t atomicio(struct ssh_agent_struct *agent, void *buf, uint32_t n, int do_read) {
   char *b = buf;
-  size_t pos = 0;
+  uint32_t pos = 0;
   ssize_t res;
   ssh_pollfd_t pfd;
   ssh_channel channel = agent->channel;
@@ -85,9 +83,9 @@ static size_t atomicio(struct ssh_agent_struct *agent, void *buf, size_t n, int 
 
     while (n > pos) {
       if (do_read) {
-        res = read(fd, b + pos, n - pos);
+        res = recv(fd, b + pos, n - pos, 0);
       } else {
-        res = write(fd, b + pos, n - pos);
+        res = send(fd, b + pos, n - pos, 0);
       }
       switch (res) {
       case -1:
@@ -108,7 +106,7 @@ static size_t atomicio(struct ssh_agent_struct *agent, void *buf, size_t n, int 
         errno = do_read ? 0 : EPIPE;
         return pos;
       default:
-        pos += (size_t) res;
+        pos += (uint32_t) res;
         }
       }
       return pos;
@@ -123,12 +121,11 @@ static size_t atomicio(struct ssh_agent_struct *agent, void *buf, size_t n, int 
           continue;
         if (res == SSH_ERROR)
           return 0;
-        pos += (size_t)res;
+        pos += (uint32_t)res;
       }
       return pos;
     }
 }
-#endif
 
 ssh_agent ssh_agent_new(struct ssh_session_struct *session) {
   ssh_agent agent = NULL;
@@ -140,16 +137,12 @@ ssh_agent ssh_agent_new(struct ssh_session_struct *session) {
   ZERO_STRUCTP(agent);
 
   agent->count = 0;
-
-#ifndef _WIN32
   agent->sock = ssh_socket_new(session);
   if (agent->sock == NULL) {
     SAFE_FREE(agent);
     return NULL;
   }
   agent->channel = NULL;
-#endif
-
   return agent;
 }
 
@@ -157,11 +150,21 @@ static void agent_set_channel(struct ssh_agent_struct *agent, ssh_channel channe
   agent->channel = channel;
 }
 
+/**
+ * @addtogroup libssh_auth
+ *
+ * @{
+ */
+
 /** @brief sets the SSH agent channel.
  * The SSH agent channel will be used to authenticate this client using
  * an agent through a channel, from another session. The most likely use
  * is to implement SSH Agent forwarding into a SSH proxy.
+ *
+ * @param session the session
+ *
  * @param[in] channel a SSH channel from another session.
+ *
  * @returns SSH_OK in case of success
  *          SSH_ERROR in case of an error
  */
@@ -176,7 +179,6 @@ int ssh_set_agent_channel(ssh_session session, ssh_channel channel){
   return SSH_OK;
 }
 
-#ifndef _WIN32
 /** @brief sets the SSH agent socket.
  * The SSH agent will be used to authenticate this client using
  * the given socket to communicate with the ssh-agent. The caller
@@ -197,6 +199,10 @@ int ssh_set_agent_socket(ssh_session session, socket_t fd){
   return SSH_OK;
 }
 
+/**
+ * @}
+ */
+
 void ssh_agent_close(struct ssh_agent_struct *agent) {
   if (agent == NULL) {
     return;
@@ -204,24 +210,20 @@ void ssh_agent_close(struct ssh_agent_struct *agent) {
 
   ssh_socket_close(agent->sock);
 }
-#endif
 
 void ssh_agent_free(ssh_agent agent) {
   if (agent) {
     if (agent->ident) {
       SSH_BUFFER_FREE(agent->ident);
     }
-#ifndef _WIN32
     if (agent->sock) {
       ssh_agent_close(agent);
       ssh_socket_free(agent->sock);
     }
-#endif
     SAFE_FREE(agent);
   }
 }
 
-#ifndef _WIN32
 static int agent_connect(ssh_session session) {
   const char *auth_sock = NULL;
 
@@ -232,7 +234,8 @@ static int agent_connect(ssh_session session) {
   if (session->agent->channel != NULL)
     return 0;
 
-  auth_sock = getenv("SSH_AUTH_SOCK");
+  auth_sock = session->opts.agent_socket ?
+    session->opts.agent_socket : getenv("SSH_AUTH_SOCK");
 
   if (auth_sock && *auth_sock) {
     if (ssh_socket_unix(session->agent->sock, auth_sock) < 0) {
@@ -243,7 +246,6 @@ static int agent_connect(ssh_session session) {
 
   return -1;
 }
-#endif
 
 #if 0
 static int agent_decode_reply(struct ssh_session_struct *session, int type) {
@@ -265,138 +267,63 @@ static int agent_decode_reply(struct ssh_session_struct *session, int type) {
 }
 #endif
 
-#ifndef _WIN32
-
 static int agent_talk(struct ssh_session_struct *session,
     struct ssh_buffer_struct *request, struct ssh_buffer_struct *reply) {
   uint32_t len = 0;
-  uint8_t payload[1024] = {0};
+  uint8_t tmpbuf[4];
+  uint8_t *payload = tmpbuf;
+  char err_msg[SSH_ERRNO_MSG_MAX] = {0};
 
   len = ssh_buffer_get_len(request);
-  SSH_LOG(SSH_LOG_TRACE, "Request length: %u", len);
+  SSH_LOG(SSH_LOG_TRACE, "Request length: %" PRIu32, len);
   PUSH_BE_U32(payload, 0, len);
 
   /* send length and then the request packet */
   if (atomicio(session->agent, payload, 4, 0) == 4) {
     if (atomicio(session->agent, ssh_buffer_get(request), len, 0)
         != len) {
-      SSH_LOG(SSH_LOG_WARN, "atomicio sending request failed: %s",
+      SSH_LOG(SSH_LOG_TRACE, "atomicio sending request failed: %s",
           strerror(errno));
       return -1;
     }
   } else {
-    SSH_LOG(SSH_LOG_WARN,
+    SSH_LOG(SSH_LOG_TRACE,
         "atomicio sending request length failed: %s",
-        strerror(errno));
+        ssh_strerror(errno, err_msg, SSH_ERRNO_MSG_MAX));
     return -1;
   }
 
   /* wait for response, read the length of the response packet */
   if (atomicio(session->agent, payload, 4, 1) != 4) {
-    SSH_LOG(SSH_LOG_WARN, "atomicio read response length failed: %s",
+    SSH_LOG(SSH_LOG_TRACE, "atomicio read response length failed: %s",
         strerror(errno));
     return -1;
   }
 
   len = PULL_BE_U32(payload, 0);
-  if (len > AGENT_MSG_MAXLEN) {
+  if (len > 256 * 1024) {
     ssh_set_error(session, SSH_FATAL,
-        "Authentication response too long: %u", len);
+        "Authentication response too long: %" PRIu32, len);
     return -1;
   }
-  SSH_LOG(SSH_LOG_TRACE, "Response length: %u", len);
+  SSH_LOG(SSH_LOG_TRACE, "Response length: %" PRIu32, len);
 
-  while (len > 0) {
-    size_t n = len;
-    if (n > sizeof(payload)) {
-      n = sizeof(payload);
-    }
-    if (atomicio(session->agent, payload, n, 1) != n) {
-      SSH_LOG(SSH_LOG_WARN,
-          "Error reading response from authentication socket.");
-      return -1;
-    }
-    if (ssh_buffer_add_data(reply, payload, n) < 0) {
-      SSH_LOG(SSH_LOG_WARN, "Not enough space");
-      return -1;
-    }
-    len -= n;
-  }
-
-  return 0;
-}
-
-#else
-
-#define AGENT_COPYDATA_ID 0x804e50ba;
-
-static int agent_talk(struct ssh_session_struct *session,
-    struct ssh_buffer_struct *request, struct ssh_buffer_struct *reply) {
-  HWND hwnd = FindWindow("Pageant", "Pageant");
-  if (hwnd == NULL) {
-    ssh_set_error(session, SSH_FATAL,
-        "Pageant message window not found: %u", GetLastError());
+  payload = ssh_buffer_allocate(reply, len);
+  if (payload == NULL) {
+    SSH_LOG(SSH_LOG_DEBUG, "Not enough space");
     return -1;
   }
 
-  char map_name[39];
-  sprintf(map_name, "libssh_agent_%08x_%016zx",
-      GetCurrentProcessId(), (size_t)session->agent);
-
-  HANDLE hmap = CreateFileMapping(NULL, NULL, PAGE_READWRITE,
-      0, AGENT_MSG_MAXLEN + sizeof(uint32_t), map_name);
-  if (hmap == NULL) {
-    ssh_set_error(session, SSH_FATAL,
-        "Failed to create file mapping: %u", GetLastError());
-    return -1;
-  }
-
-  char *buf = MapViewOfFile(hmap, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-  if (buf == NULL) {
-    ssh_set_error(session, SSH_FATAL,
-        "Failed to map the file mapping into memory: %u", GetLastError());
-    CloseHandle(hmap);
-    return -1;
-  }
-
-  uint32_t len = ssh_buffer_get_len(request);
-  SSH_LOG(SSH_LOG_TRACE, "Request length: %u", len);
-  PUSH_BE_U32(buf, 0, len);
-  memcpy(buf + sizeof(uint32_t), ssh_buffer_get(request), len);
-
-  COPYDATASTRUCT data;
-  data.dwData = AGENT_COPYDATA_ID;
-  data.cbData = strlen(map_name) + 1;
-  data.lpData = map_name;
-  if (SendMessage(hwnd, WM_COPYDATA, 0, (LPARAM)&data) < 0) {
-    ssh_set_error(session, SSH_FATAL, "Pageant returned an error");
-    UnmapViewOfFile(buf);
-    CloseHandle(hmap);
-    return -1;
-  }
-
-  len = PULL_BE_U32(buf, 0);
-  if (len > AGENT_MSG_MAXLEN) {
-    ssh_set_error(session, SSH_FATAL,
-        "Authentication response too long: %u", len);
-    UnmapViewOfFile(buf);
-    CloseHandle(hmap);
-    return -1;
-  }
-  SSH_LOG(SSH_LOG_TRACE, "Response length: %u", len);
-
-  int rc = ssh_buffer_add_data(reply, buf + sizeof(uint32_t), len);
-  UnmapViewOfFile(buf);
-  CloseHandle(hmap);
-  if (rc < 0) {
-    SSH_LOG(SSH_LOG_WARN, "Not enough space");
+  if (atomicio(session->agent, payload, len, 1) != len) {
+    SSH_LOG(SSH_LOG_DEBUG,
+        "Error reading response from authentication socket.");
+    /* Rollback the unused space */
+    ssh_buffer_pass_bytes_end(reply, len);
     return -1;
   }
 
   return 0;
 }
-
-#endif /* _WIN32 */
 
 uint32_t ssh_agent_get_ident_count(struct ssh_session_struct *session)
 {
@@ -404,7 +331,7 @@ uint32_t ssh_agent_get_ident_count(struct ssh_session_struct *session)
     ssh_buffer reply = NULL;
     unsigned int type = 0;
     uint32_t count = 0;
-    int rc;
+    uint32_t rc;
 
     /* send message to the agent requesting the list of identities */
     request = ssh_buffer_new();
@@ -436,7 +363,7 @@ uint32_t ssh_agent_get_ident_count(struct ssh_session_struct *session)
     rc = ssh_buffer_get_u8(reply, (uint8_t *) &type);
     if (rc != sizeof(uint8_t)) {
         ssh_set_error(session, SSH_FATAL,
-                "Bad authentication reply size: %d", rc);
+                "Bad authentication reply size: %" PRIu32, rc);
         SSH_BUFFER_FREE(reply);
         return 0;
     }
@@ -444,7 +371,7 @@ uint32_t ssh_agent_get_ident_count(struct ssh_session_struct *session)
     type = bswap_32(type);
 #endif
 
-    SSH_LOG(SSH_LOG_WARN,
+    SSH_LOG(SSH_LOG_TRACE,
             "Answer type: %d, expected answer: %d",
             type, SSH2_AGENT_IDENTITIES_ANSWER);
 
@@ -477,15 +404,13 @@ uint32_t ssh_agent_get_ident_count(struct ssh_session_struct *session)
         return 0;
     }
 
-    if (session->agent->ident) {
-        ssh_buffer_reinit(session->agent->ident);
-    }
+    ssh_buffer_free(session->agent->ident);
     session->agent->ident = reply;
 
     return session->agent->count;
 }
 
-/* caller has to free commment */
+/* caller has to free comment */
 ssh_key ssh_agent_get_first_ident(struct ssh_session_struct *session,
                               char **comment) {
     if (ssh_agent_get_ident_count(session) > 0) {
@@ -495,10 +420,11 @@ ssh_key ssh_agent_get_first_ident(struct ssh_session_struct *session,
     return NULL;
 }
 
-/* caller has to free commment */
+/* caller has to free comment */
 ssh_key ssh_agent_get_next_ident(struct ssh_session_struct *session,
-    char **comment) {
-    struct ssh_key_struct *key;
+                                 char **comment)
+{
+    struct ssh_key_struct *key = NULL;
     struct ssh_string_struct *blob = NULL;
     struct ssh_string_struct *tmp = NULL;
     int rc;
@@ -550,7 +476,6 @@ int ssh_agent_is_running(ssh_session session) {
     return 0;
   }
 
-#ifndef _WIN32
   if (ssh_socket_is_open(session->agent->sock)) {
     return 1;
   } else {
@@ -562,20 +487,16 @@ int ssh_agent_is_running(ssh_session session) {
   }
 
   return 0;
-#else
-  HWND hwnd = FindWindow("Pageant", "Pageant");
-  return hwnd != NULL;
-#endif
 }
 
 ssh_string ssh_agent_sign_data(ssh_session session,
                                const ssh_key pubkey,
                                struct ssh_buffer_struct *data)
 {
-    ssh_buffer request;
-    ssh_buffer reply;
-    ssh_string key_blob;
-    ssh_string sig_blob;
+    ssh_buffer request = NULL;
+    ssh_buffer reply = NULL;
+    ssh_string key_blob = NULL;
+    ssh_string sig_blob = NULL;
     unsigned int type = 0;
     unsigned int flags = 0;
     uint32_t dlen;
@@ -669,7 +590,7 @@ ssh_string ssh_agent_sign_data(ssh_session session,
 #endif
 
     if (agent_failed(type)) {
-        SSH_LOG(SSH_LOG_WARN, "Agent reports failure in signing the key");
+        SSH_LOG(SSH_LOG_DEBUG, "Agent reports failure in signing the key");
         SSH_BUFFER_FREE(reply);
         return NULL;
     } else if (type != SSH2_AGENT_SIGN_RESPONSE) {
@@ -686,4 +607,3 @@ ssh_string ssh_agent_sign_data(ssh_session session,
 
     return sig_blob;
 }
-

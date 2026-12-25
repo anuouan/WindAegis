@@ -38,23 +38,18 @@ int crypto_thread_init(struct ssh_threads_callbacks_struct *user_callbacks)
     if (cmp == 0) {
         return SSH_OK;
     }
-#if !defined(MBEDTLS_THREADING_C)
-    /* mbedTLS was built without threading support: there are no mbedTLS
-     * locking callbacks to register, so accept any libssh thread backend
-     * (e.g. "threads_winlock" on Windows). */
-    (void)cmp;
-    return SSH_OK;
-#elif defined(MBEDTLS_THREADING_ALT)
-    if (user_callbacks != NULL) {
-        crypto_thread_finalize();
-    }
+#ifdef MBEDTLS_THREADING_ALT
+    else {
+        if (user_callbacks != NULL) {
+            crypto_thread_finalize();
+        }
 
-    mbedtls_threading_set_alt(user_callbacks->mutex_init,
-                              user_callbacks->mutex_destroy,
-                              user_callbacks->mutex_lock,
-                              user_callbacks->mutex_unlock);
-    return SSH_OK;
-#elif defined(MBEDTLS_THREADING_PTHREAD)
+        mbedtls_threading_set_alt(user_callbacks->mutex_init,
+                                  user_callbacks->mutex_destroy,
+                                  user_callbacks->mutex_lock,
+                                  user_callbacks->mutex_unlock);
+    }
+#elif defined MBEDTLS_THREADING_PTHREAD
     return SSH_OK;
 #else
     return SSH_ERROR;

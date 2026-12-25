@@ -504,7 +504,7 @@ QString SelfTest::checkLibssh() {
 	} else if (QRegularExpression(QStringLiteral("^[0-9]+\\.[0-9]+\\.[0-9]+"))
 				   .match(QString::fromLatin1(version))
 				   .hasMatch() == false) {
-		// libssh 0.9.x returns "0.9.5/<crypto>/<zlib>", e.g. "0.9.5/mbedtls/zlib".
+		// libssh 0.11.x returns "0.11.5/<crypto>/<zlib>", e.g. "0.11.5/mbedtls/zlib".
 		failure = QStringLiteral("ssh_version() returned '%1'").arg(QString::fromLatin1(version));
 	}
 

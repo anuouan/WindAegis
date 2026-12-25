@@ -26,6 +26,7 @@
 #ifdef HAVE_LIBMBEDCRYPTO
 #include <mbedtls/pk.h>
 #include <mbedtls/error.h>
+#include "mbedcrypto-compat.h"
 
 #include "libssh/priv.h"
 #include "libssh/pki.h"
@@ -36,6 +37,22 @@
 
 #define MAX_PASSPHRASE_SIZE 1024
 #define MAX_KEY_SIZE 32
+
+void pki_key_clean(ssh_key key)
+{
+    if (key == NULL)
+        return;
+
+    if (key->pk != NULL) {
+        mbedtls_pk_free(key->pk);
+        SAFE_FREE(key->pk);
+    }
+
+    if (key->ecdsa != NULL) {
+        mbedtls_ecdsa_free(key->ecdsa);
+        SAFE_FREE(key->ecdsa);
+    }
+}
 
 ssh_string pki_private_key_to_pem(const ssh_key key, const char *passphrase,
         ssh_auth_callback auth_fn, void *auth_data)
@@ -50,7 +67,7 @@ static int pki_key_ecdsa_to_nid(mbedtls_ecdsa_context *ecdsa)
 {
     mbedtls_ecp_group_id id;
 
-    id = ecdsa->grp.id;
+    id = ecdsa->MBEDTLS_PRIVATE(grp.id);
     if (id == MBEDTLS_ECP_DP_SECP256R1) {
         return NID_mbedtls_nistp256;
     } else if (id == MBEDTLS_ECP_DP_SECP384R1) {
@@ -84,118 +101,96 @@ ssh_key pki_private_key_from_base64(const char *b64_key, const char *passphrase,
         ssh_auth_callback auth_fn, void *auth_data)
 {
     ssh_key key = NULL;
-    mbedtls_pk_context *rsa = NULL;
-    mbedtls_pk_context *ecdsa = NULL;
-    ed25519_privkey *ed25519 = NULL;
-    enum ssh_keytypes_e type;
+    mbedtls_pk_context *pk = NULL;
+    mbedtls_pk_type_t mbed_type;
     int valid;
     /* mbedtls pk_parse_key expects strlen to count the 0 byte */
     size_t b64len = strlen(b64_key) + 1;
     unsigned char tmp[MAX_PASSPHRASE_SIZE] = {0};
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_ctr_drbg_context *ctr_drbg = ssh_get_mbedtls_ctr_drbg_context();
+#endif
 
-    type = pki_privatekey_type_from_string(b64_key);
-    if (type == SSH_KEYTYPE_UNKNOWN) {
-        SSH_LOG(SSH_LOG_WARN, "Unknown or invalid private key.");
-        return NULL;
+    pk = malloc(sizeof(mbedtls_pk_context));
+    if (pk == NULL) {
+        goto fail;
     }
+    mbedtls_pk_init(pk);
 
-    switch (type) {
-        case SSH_KEYTYPE_RSA:
-            rsa = malloc(sizeof(mbedtls_pk_context));
-            if (rsa == NULL) {
-                return NULL;
-            }
-
-            mbedtls_pk_init(rsa);
-
-            if (passphrase == NULL) {
-                if (auth_fn) {
-                    valid = auth_fn("Passphrase for private key:", (char *) tmp,
-                            MAX_PASSPHRASE_SIZE, 0, 0, auth_data);
-                    if (valid < 0) {
-                        goto fail;
-                    }
-                    /* TODO fix signedness and strlen */
-                    valid = mbedtls_pk_parse_key(rsa,
-                            (const unsigned char *) b64_key,
-                            b64len, tmp,
-                            strnlen((const char *) tmp, MAX_PASSPHRASE_SIZE));
-                } else {
-                    valid = mbedtls_pk_parse_key(rsa,
-                            (const unsigned char *) b64_key,
-                            b64len, NULL,
-                            0);
-                }
-            } else {
-                valid = mbedtls_pk_parse_key(rsa,
-                        (const unsigned char *) b64_key, b64len,
-                        (const unsigned char *) passphrase,
-                        strnlen(passphrase, MAX_PASSPHRASE_SIZE));
-            }
-
-            if (valid != 0) {
-                char error_buf[100];
-                mbedtls_strerror(valid, error_buf, 100);
-                SSH_LOG(SSH_LOG_WARN,"Parsing private key %s", error_buf);
+    if (passphrase == NULL) {
+        if (auth_fn) {
+            valid = auth_fn("Passphrase for private key:",
+                            (char *)tmp,
+                            MAX_PASSPHRASE_SIZE,
+                            0,
+                            0,
+                            auth_data);
+            if (valid < 0) {
                 goto fail;
             }
-            break;
-        case SSH_KEYTYPE_ECDSA_P256:
-        case SSH_KEYTYPE_ECDSA_P384:
-        case SSH_KEYTYPE_ECDSA_P521:
-            ecdsa = malloc(sizeof(mbedtls_pk_context));
-            if (ecdsa == NULL) {
-                return NULL;
-            }
-
-            mbedtls_pk_init(ecdsa);
-
-            if (passphrase == NULL) {
-                if (auth_fn) {
-                    valid = auth_fn("Passphrase for private key:", (char *) tmp,
-                            MAX_PASSPHRASE_SIZE, 0, 0, auth_data);
-                    if (valid < 0) {
-                        goto fail;
-                    }
-                    valid = mbedtls_pk_parse_key(ecdsa,
-                            (const unsigned char *) b64_key,
-                            b64len, tmp,
-                            strnlen((const char *) tmp, MAX_PASSPHRASE_SIZE));
-                } else {
-                    valid = mbedtls_pk_parse_key(ecdsa,
-                            (const unsigned char *) b64_key,
-                            b64len, NULL,
-                            0);
-                }
-            } else {
-                valid = mbedtls_pk_parse_key(ecdsa,
-                        (const unsigned char *) b64_key, b64len,
-                        (const unsigned char *) passphrase,
-                        strnlen(passphrase, MAX_PASSPHRASE_SIZE));
-            }
-
-            if (valid != 0) {
-                char error_buf[100];
-                mbedtls_strerror(valid, error_buf, 100);
-                SSH_LOG(SSH_LOG_WARN,"Parsing private key %s", error_buf);
-                goto fail;
-            }
-            break;
-        case SSH_KEYTYPE_ED25519:
-            /* Cannot open ed25519 keys with libmbedcrypto */
-        default:
-            SSH_LOG(SSH_LOG_WARN, "Unknown or invalid private key type %d",
-                    type);
-            return NULL;
+            valid = mbedtls_pk_parse_key(
+                pk,
+                (const unsigned char *)b64_key,
+                b64len,
+                tmp,
+                strnlen((const char *)tmp, MAX_PASSPHRASE_SIZE)
+#if MBEDTLS_VERSION_MAJOR > 2
+                    ,
+                mbedtls_ctr_drbg_random,
+                ctr_drbg
+#endif
+            );
+        } else {
+            valid = mbedtls_pk_parse_key(pk,
+                                         (const unsigned char *)b64_key,
+                                         b64len,
+                                         NULL,
+                                         0
+#if MBEDTLS_VERSION_MAJOR > 2
+                                         ,
+                                         mbedtls_ctr_drbg_random,
+                                         ctr_drbg
+#endif
+            );
+        }
+    } else {
+        valid = mbedtls_pk_parse_key(pk,
+                                     (const unsigned char *)b64_key,
+                                     b64len,
+                                     (const unsigned char *)passphrase,
+                                     strnlen(passphrase, MAX_PASSPHRASE_SIZE)
+#if MBEDTLS_VERSION_MAJOR > 2
+                                         ,
+                                     mbedtls_ctr_drbg_random,
+                                     ctr_drbg
+#endif
+        );
     }
+    if (valid != 0) {
+        char error_buf[100];
+        mbedtls_strerror(valid, error_buf, 100);
+        SSH_LOG(SSH_LOG_WARN, "Parsing private key %s", error_buf);
+        goto fail;
+    }
+
+    mbed_type = mbedtls_pk_get_type(pk);
 
     key = ssh_key_new();
     if (key == NULL) {
         goto fail;
     }
 
-    if (ecdsa != NULL) {
-        mbedtls_ecp_keypair *keypair = mbedtls_pk_ec(*ecdsa);
+    switch (mbed_type) {
+    case MBEDTLS_PK_RSA:
+    case MBEDTLS_PK_RSA_ALT:
+        key->pk = pk;
+        pk = NULL;
+        key->type = SSH_KEYTYPE_RSA;
+        break;
+    case MBEDTLS_PK_ECKEY:
+    case MBEDTLS_PK_ECDSA: {
+        /* type will be set later */
+        mbedtls_ecp_keypair *keypair = mbedtls_pk_ec(*pk);
 
         key->ecdsa = malloc(sizeof(mbedtls_ecdsa_context));
         if (key->ecdsa == NULL) {
@@ -204,40 +199,35 @@ ssh_key pki_private_key_from_base64(const char *b64_key, const char *passphrase,
 
         mbedtls_ecdsa_init(key->ecdsa);
         mbedtls_ecdsa_from_keypair(key->ecdsa, keypair);
-        mbedtls_pk_free(ecdsa);
-        SAFE_FREE(ecdsa);
+        key->pk = pk;
 
         key->ecdsa_nid = pki_key_ecdsa_to_nid(key->ecdsa);
 
         /* pki_privatekey_type_from_string always returns P256 for ECDSA
-        * keys, so we need to figure out the correct type here */
-        type = pki_key_ecdsa_to_key_type(key->ecdsa);
-        if (type == SSH_KEYTYPE_UNKNOWN) {
-            SSH_LOG(SSH_LOG_WARN, "Invalid private key.");
+         * keys, so we need to figure out the correct type here */
+        key->type = pki_key_ecdsa_to_key_type(key->ecdsa);
+        if (key->type == SSH_KEYTYPE_UNKNOWN) {
+            SSH_LOG(SSH_LOG_TRACE, "Invalid private key.");
             goto fail;
         }
-    } else {
-        key->ecdsa = NULL;
+        break;
+    }
+    default:
+        SSH_LOG(SSH_LOG_WARN,
+                "Unknown or invalid private key type %d",
+                mbed_type);
+        return NULL;
     }
 
-    key->type = type;
-    key->type_c = ssh_key_type_to_char(type);
+    key->type_c = ssh_key_type_to_char(key->type);
     key->flags = SSH_KEY_FLAG_PRIVATE | SSH_KEY_FLAG_PUBLIC;
-    key->rsa = rsa;
-    key->ed25519_privkey = ed25519;
-    rsa = NULL;
-    ecdsa = NULL;
 
     return key;
 fail:
     ssh_key_free(key);
-    if (rsa != NULL) {
-        mbedtls_pk_free(rsa);
-        SAFE_FREE(rsa);
-    }
-    if (ecdsa != NULL) {
-        mbedtls_pk_free(ecdsa);
-        SAFE_FREE(ecdsa);
+    if (pk != NULL) {
+        mbedtls_pk_free(pk);
+        SAFE_FREE(pk);
     }
     return NULL;
 }
@@ -254,21 +244,21 @@ int pki_privkey_build_rsa(ssh_key key,
     const mbedtls_pk_info_t *pk_info = NULL;
     int rc;
 
-    key->rsa = malloc(sizeof(mbedtls_pk_context));
-    if (key->rsa == NULL) {
+    key->pk = malloc(sizeof(mbedtls_pk_context));
+    if (key->pk == NULL) {
         return SSH_ERROR;
     }
 
-    mbedtls_pk_init(key->rsa);
+    mbedtls_pk_init(key->pk);
     pk_info = mbedtls_pk_info_from_type(MBEDTLS_PK_RSA);
-    mbedtls_pk_setup(key->rsa, pk_info);
+    mbedtls_pk_setup(key->pk, pk_info);
 
-    rc = mbedtls_pk_can_do(key->rsa, MBEDTLS_PK_RSA);
+    rc = mbedtls_pk_can_do(key->pk, MBEDTLS_PK_RSA);
     if (rc == 0) {
         goto fail;
     }
 
-    rsa = mbedtls_pk_rsa(*key->rsa);
+    rsa = mbedtls_pk_rsa(*key->pk);
     rc = mbedtls_rsa_import_raw(rsa,
                                 ssh_string_data(n), ssh_string_len(n),
                                 ssh_string_data(p), ssh_string_len(p),
@@ -276,27 +266,27 @@ int pki_privkey_build_rsa(ssh_key key,
                                 ssh_string_data(d), ssh_string_len(d),
                                 ssh_string_data(e), ssh_string_len(e));
     if (rc != 0) {
-        SSH_LOG(SSH_LOG_WARN, "Failed to import private RSA key");
+        SSH_LOG(SSH_LOG_TRACE, "Failed to import private RSA key");
         goto fail;
     }
 
     rc = mbedtls_rsa_complete(rsa);
     if (rc != 0) {
-        SSH_LOG(SSH_LOG_WARN, "Failed to complete private RSA key");
+        SSH_LOG(SSH_LOG_TRACE, "Failed to complete private RSA key");
         goto fail;
     }
 
     rc = mbedtls_rsa_check_privkey(rsa);
     if (rc != 0) {
-        SSH_LOG(SSH_LOG_WARN, "Inconsistent private RSA key");
+        SSH_LOG(SSH_LOG_TRACE, "Inconsistent private RSA key");
         goto fail;
     }
 
     return SSH_OK;
 
 fail:
-    mbedtls_pk_free(key->rsa);
-    SAFE_FREE(key->rsa);
+    mbedtls_pk_free(key->pk);
+    SAFE_FREE(key->pk);
     return SSH_ERROR;
 }
 
@@ -304,42 +294,77 @@ int pki_pubkey_build_rsa(ssh_key key, ssh_string e, ssh_string n)
 {
     mbedtls_rsa_context *rsa = NULL;
     const mbedtls_pk_info_t *pk_info = NULL;
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi N;
+    mbedtls_mpi E;
+#endif
     int rc;
 
-    key->rsa = malloc(sizeof(mbedtls_pk_context));
-    if (key->rsa == NULL) {
+    key->pk = malloc(sizeof(mbedtls_pk_context));
+    if (key->pk == NULL) {
         return SSH_ERROR;
     }
 
-    mbedtls_pk_init(key->rsa);
+    mbedtls_pk_init(key->pk);
     pk_info = mbedtls_pk_info_from_type(MBEDTLS_PK_RSA);
-    mbedtls_pk_setup(key->rsa, pk_info);
+    mbedtls_pk_setup(key->pk, pk_info);
 
-    rc = mbedtls_pk_can_do(key->rsa, MBEDTLS_PK_RSA);
+    rc = mbedtls_pk_can_do(key->pk, MBEDTLS_PK_RSA);
     if (rc == 0) {
         goto fail;
     }
 
-    rsa = mbedtls_pk_rsa(*key->rsa);
+    rsa = mbedtls_pk_rsa(*key->pk);
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi_init(&N);
+    mbedtls_mpi_init(&E);
+
+    rc = mbedtls_mpi_read_binary(&N, ssh_string_data(n),
+                                 ssh_string_len(n));
+#else
     rc = mbedtls_mpi_read_binary(&rsa->N, ssh_string_data(n),
                                  ssh_string_len(n));
+#endif
     if (rc != 0) {
         goto fail;
     }
+#if MBEDTLS_VERSION_MAJOR > 2
+    rc = mbedtls_mpi_read_binary(&E, ssh_string_data(e),
+                                 ssh_string_len(e));
+#else
     rc = mbedtls_mpi_read_binary(&rsa->E, ssh_string_data(e),
                                  ssh_string_len(e));
+#endif
     if (rc != 0) {
         goto fail;
     }
 
+#if MBEDTLS_VERSION_MAJOR > 2
+    rc = mbedtls_rsa_import(rsa, &N, NULL, NULL, NULL, &E);
+    if (rc != 0) {
+        goto fail;
+    }
+
+    rc = mbedtls_rsa_complete(rsa);
+    if (rc != 0) {
+        goto fail;
+    }
+
+#else
     rsa->len = (mbedtls_mpi_bitlen(&rsa->N) + 7) >> 3;
-
-    return SSH_OK;
-
+#endif
+    rc = SSH_OK;
+    goto exit;
 fail:
-    mbedtls_pk_free(key->rsa);
-    SAFE_FREE(key->rsa);
-    return SSH_ERROR;
+    rc = SSH_ERROR;
+    mbedtls_pk_free(key->pk);
+    SAFE_FREE(key->pk);
+exit:
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi_free(&N);
+    mbedtls_mpi_free(&E);
+#endif
+    return rc;
 }
 
 ssh_key pki_key_dup(const ssh_key key, int demote)
@@ -347,7 +372,13 @@ ssh_key pki_key_dup(const ssh_key key, int demote)
     ssh_key new = NULL;
     int rc;
     const mbedtls_pk_info_t *pk_info = NULL;
-
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi N;
+    mbedtls_mpi E;
+    mbedtls_mpi D;
+    mbedtls_mpi P;
+    mbedtls_mpi Q;
+#endif
 
     new = ssh_key_new();
     if (new == NULL) {
@@ -362,25 +393,46 @@ ssh_key pki_key_dup(const ssh_key key, int demote)
         new->flags = key->flags;
     }
 
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi_init(&N);
+    mbedtls_mpi_init(&E);
+    mbedtls_mpi_init(&D);
+    mbedtls_mpi_init(&P);
+    mbedtls_mpi_init(&Q);
+#endif
 
     switch(key->type) {
         case SSH_KEYTYPE_RSA: {
             mbedtls_rsa_context *rsa, *new_rsa;
 
-            new->rsa = malloc(sizeof(mbedtls_pk_context));
-            if (new->rsa == NULL) {
+            new->pk = malloc(sizeof(mbedtls_pk_context));
+            if (new->pk == NULL) {
                 goto fail;
             }
 
-            mbedtls_pk_init(new->rsa);
+            mbedtls_pk_init(new->pk);
             pk_info = mbedtls_pk_info_from_type(MBEDTLS_PK_RSA);
-            mbedtls_pk_setup(new->rsa, pk_info);
+            mbedtls_pk_setup(new->pk, pk_info);
 
-            if (mbedtls_pk_can_do(key->rsa, MBEDTLS_PK_RSA) &&
-                        mbedtls_pk_can_do(new->rsa, MBEDTLS_PK_RSA)) {
-                rsa = mbedtls_pk_rsa(*key->rsa);
-                new_rsa = mbedtls_pk_rsa(*new->rsa);
+            if (!mbedtls_pk_can_do(key->pk, MBEDTLS_PK_RSA) ||
+                !mbedtls_pk_can_do(new->pk, MBEDTLS_PK_RSA)) {
+                goto fail;
+            }
 
+            rsa = mbedtls_pk_rsa(*key->pk);
+            new_rsa = mbedtls_pk_rsa(*new->pk);
+
+            if (!demote && (key->flags & SSH_KEY_FLAG_PRIVATE)) {
+#if MBEDTLS_VERSION_MAJOR > 2
+                rc = mbedtls_rsa_export(rsa, &N, &P, &Q, &D, &E);
+                if (rc != 0) {
+                    goto fail;
+                }
+                rc = mbedtls_rsa_import(new_rsa, &N, &P, &Q, &D, &E);
+                if (rc != 0) {
+                    goto fail;
+                }
+#else
                 rc = mbedtls_mpi_copy(&new_rsa->N, &rsa->N);
                 if (rc != 0) {
                     goto fail;
@@ -390,42 +442,70 @@ ssh_key pki_key_dup(const ssh_key key, int demote)
                 if (rc != 0) {
                     goto fail;
                 }
+
                 new_rsa->len = (mbedtls_mpi_bitlen(&new_rsa->N) + 7) >> 3;
 
-                if (!demote && (key->flags & SSH_KEY_FLAG_PRIVATE)) {
-                    rc = mbedtls_mpi_copy(&new_rsa->D, &rsa->D);
-                    if (rc != 0) {
-                        goto fail;
-                    }
-
-                    rc = mbedtls_mpi_copy(&new_rsa->P, &rsa->P);
-                    if (rc != 0) {
-                        goto fail;
-                    }
-
-                    rc = mbedtls_mpi_copy(&new_rsa->Q, &rsa->Q);
-                    if (rc != 0) {
-                        goto fail;
-                    }
-
-                    rc = mbedtls_mpi_copy(&new_rsa->DP, &rsa->DP);
-                    if (rc != 0) {
-                        goto fail;
-                    }
-
-                    rc = mbedtls_mpi_copy(&new_rsa->DQ, &rsa->DQ);
-                    if (rc != 0) {
-                        goto fail;
-                    }
-
-                    rc = mbedtls_mpi_copy(&new_rsa->QP, &rsa->QP);
-                    if (rc != 0) {
-                        goto fail;
-                    }
+                rc = mbedtls_mpi_copy(&new_rsa->D, &rsa->D);
+                if (rc != 0) {
+                    goto fail;
                 }
+
+                rc = mbedtls_mpi_copy(&new_rsa->P, &rsa->P);
+                if (rc != 0) {
+                    goto fail;
+                }
+
+                rc = mbedtls_mpi_copy(&new_rsa->Q, &rsa->Q);
+                if (rc != 0) {
+                    goto fail;
+                }
+
+                rc = mbedtls_mpi_copy(&new_rsa->DP, &rsa->DP);
+                if (rc != 0) {
+                    goto fail;
+                }
+
+                rc = mbedtls_mpi_copy(&new_rsa->DQ, &rsa->DQ);
+                if (rc != 0) {
+                    goto fail;
+                }
+
+                rc = mbedtls_mpi_copy(&new_rsa->QP, &rsa->QP);
+                if (rc != 0) {
+                    goto fail;
+                }
+#endif
             } else {
+#if MBEDTLS_VERSION_MAJOR > 2
+                rc = mbedtls_rsa_export(rsa, &N, NULL, NULL, NULL, &E);
+                if (rc != 0) {
+                    goto fail;
+                }
+                rc = mbedtls_rsa_import(new_rsa, &N, NULL, NULL, NULL, &E);
+                if (rc != 0) {
+                    goto fail;
+                }
+#else
+                rc = mbedtls_mpi_copy(&new_rsa->N, &rsa->N);
+                if (rc != 0) {
+                    goto fail;
+                }
+
+                rc = mbedtls_mpi_copy(&new_rsa->E, &rsa->E);
+                if (rc != 0) {
+                    goto fail;
+                }
+
+                new_rsa->len = (mbedtls_mpi_bitlen(&new_rsa->N) + 7) >> 3;
+#endif
+            }
+
+#if MBEDTLS_VERSION_MAJOR > 2
+            rc = mbedtls_rsa_complete(new_rsa);
+            if (rc != 0) {
                 goto fail;
             }
+#endif
 
             break;
         }
@@ -443,12 +523,14 @@ ssh_key pki_key_dup(const ssh_key key, int demote)
             mbedtls_ecdsa_init(new->ecdsa);
 
             if (demote && ssh_key_is_private(key)) {
-                rc = mbedtls_ecp_copy(&new->ecdsa->Q, &key->ecdsa->Q);
+                rc = mbedtls_ecp_copy(&new->ecdsa->MBEDTLS_PRIVATE(Q),
+                                &key->ecdsa->MBEDTLS_PRIVATE(Q));
                 if (rc != 0) {
                     goto fail;
                 }
 
-                rc = mbedtls_ecp_group_copy(&new->ecdsa->grp, &key->ecdsa->grp);
+                rc = mbedtls_ecp_group_copy(&new->ecdsa->MBEDTLS_PRIVATE(grp),
+                                &key->ecdsa->MBEDTLS_PRIVATE(grp));
                 if (rc != 0) {
                     goto fail;
                 }
@@ -467,10 +549,19 @@ ssh_key pki_key_dup(const ssh_key key, int demote)
             goto fail;
     }
 
-    return new;
+    goto cleanup;
+
 fail:
-    ssh_key_free(new);
-    return NULL;
+    SSH_KEY_FREE(new);
+cleanup:
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi_free(&N);
+    mbedtls_mpi_free(&E);
+    mbedtls_mpi_free(&D);
+    mbedtls_mpi_free(&P);
+    mbedtls_mpi_free(&Q);
+#endif
+    return new;
 }
 
 int pki_key_generate_rsa(ssh_key key, int parameter)
@@ -478,27 +569,27 @@ int pki_key_generate_rsa(ssh_key key, int parameter)
     int rc;
     const mbedtls_pk_info_t *info = NULL;
 
-    key->rsa = malloc(sizeof(mbedtls_pk_context));
-    if (key->rsa == NULL) {
+    key->pk = malloc(sizeof(mbedtls_pk_context));
+    if (key->pk == NULL) {
         return SSH_ERROR;
     }
 
-    mbedtls_pk_init(key->rsa);
+    mbedtls_pk_init(key->pk);
 
     info = mbedtls_pk_info_from_type(MBEDTLS_PK_RSA);
-    rc = mbedtls_pk_setup(key->rsa, info);
+    rc = mbedtls_pk_setup(key->pk, info);
     if (rc != 0) {
         return SSH_ERROR;
     }
 
-    if (mbedtls_pk_can_do(key->rsa, MBEDTLS_PK_RSA)) {
-        rc = mbedtls_rsa_gen_key(mbedtls_pk_rsa(*key->rsa),
+    if (mbedtls_pk_can_do(key->pk, MBEDTLS_PK_RSA)) {
+        rc = mbedtls_rsa_gen_key(mbedtls_pk_rsa(*key->pk),
                                  mbedtls_ctr_drbg_random,
                                  ssh_get_mbedtls_ctr_drbg_context(),
                                  parameter,
                                  65537);
         if (rc != 0) {
-            mbedtls_pk_free(key->rsa);
+            mbedtls_pk_free(key->pk);
             return SSH_ERROR;
         }
     }
@@ -508,77 +599,208 @@ int pki_key_generate_rsa(ssh_key key, int parameter)
 
 int pki_key_compare(const ssh_key k1, const ssh_key k2, enum ssh_keycmp_e what)
 {
-    switch (k1->type) {
+    int rc = 0;
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi N1;
+    mbedtls_mpi N2;
+    mbedtls_mpi P1;
+    mbedtls_mpi P2;
+    mbedtls_mpi Q1;
+    mbedtls_mpi Q2;
+    mbedtls_mpi E1;
+    mbedtls_mpi E2;
+
+    mbedtls_mpi_init(&N1);
+    mbedtls_mpi_init(&N2);
+    mbedtls_mpi_init(&P1);
+    mbedtls_mpi_init(&P2);
+    mbedtls_mpi_init(&Q1);
+    mbedtls_mpi_init(&Q2);
+    mbedtls_mpi_init(&E1);
+    mbedtls_mpi_init(&E2);
+#endif
+
+    switch (ssh_key_type_plain(k1->type)) {
         case SSH_KEYTYPE_RSA: {
             mbedtls_rsa_context *rsa1, *rsa2;
-            if (mbedtls_pk_can_do(k1->rsa, MBEDTLS_PK_RSA) &&
-                    mbedtls_pk_can_do(k2->rsa, MBEDTLS_PK_RSA)) {
-                if (mbedtls_pk_get_type(k1->rsa) != mbedtls_pk_get_type(k2->rsa) ||
-                        mbedtls_pk_get_bitlen(k1->rsa) !=
-                        mbedtls_pk_get_bitlen(k2->rsa)) {
-                    return 1;
+            if (!mbedtls_pk_can_do(k1->pk, MBEDTLS_PK_RSA) ||
+                !mbedtls_pk_can_do(k2->pk, MBEDTLS_PK_RSA)) {
+                break;
+            }
+
+            if (mbedtls_pk_get_type(k1->pk) != mbedtls_pk_get_type(k2->pk) ||
+                mbedtls_pk_get_bitlen(k1->pk) !=
+                    mbedtls_pk_get_bitlen(k2->pk)) {
+                rc = 1;
+                goto cleanup;
+            }
+
+            if (what == SSH_KEY_CMP_PUBLIC) {
+#if MBEDTLS_VERSION_MAJOR > 2
+                rsa1 = mbedtls_pk_rsa(*k1->pk);
+                rc = mbedtls_rsa_export(rsa1, &N1, NULL, NULL, NULL, &E1);
+                if (rc != 0) {
+                    rc = 1;
+                    goto cleanup;
                 }
 
-                rsa1 = mbedtls_pk_rsa(*k1->rsa);
-                rsa2 = mbedtls_pk_rsa(*k2->rsa);
+                rsa2 = mbedtls_pk_rsa(*k2->pk);
+                rc = mbedtls_rsa_export(rsa2, &N2, NULL, NULL, NULL, &E2);
+                if (rc != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+
+                if (mbedtls_mpi_cmp_mpi(&N1, &N2) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+
+                if (mbedtls_mpi_cmp_mpi(&E1, &E2) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+#else
+                rsa1 = mbedtls_pk_rsa(*k1->pk);
+                rsa2 = mbedtls_pk_rsa(*k2->pk);
                 if (mbedtls_mpi_cmp_mpi(&rsa1->N, &rsa2->N) != 0) {
-                    return 1;
+                    rc = 1;
+                    goto cleanup;
                 }
 
                 if (mbedtls_mpi_cmp_mpi(&rsa1->E, &rsa2->E) != 0) {
-                    return 1;
+                    rc = 1;
+                    goto cleanup;
+                }
+#endif
+            } else if (what == SSH_KEY_CMP_PRIVATE) {
+#if MBEDTLS_VERSION_MAJOR > 2
+                rsa1 = mbedtls_pk_rsa(*k1->pk);
+                rc = mbedtls_rsa_export(rsa1, &N1, &P1, &Q1, NULL, &E1);
+                if (rc != 0) {
+                    rc = 1;
+                    goto cleanup;
                 }
 
-                if (what == SSH_KEY_CMP_PRIVATE) {
-                    if (mbedtls_mpi_cmp_mpi(&rsa1->P, &rsa2->P) != 0) {
-                        return 1;
-                    }
-
-                    if (mbedtls_mpi_cmp_mpi(&rsa1->Q, &rsa2->Q) != 0) {
-                        return 1;
-                    }
+                rsa2 = mbedtls_pk_rsa(*k2->pk);
+                rc = mbedtls_rsa_export(rsa2, &N2, &P2, &Q2, NULL, &E2);
+                if (rc != 0) {
+                    rc = 1;
+                    goto cleanup;
                 }
+
+                if (mbedtls_mpi_cmp_mpi(&N1, &N2) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+
+                if (mbedtls_mpi_cmp_mpi(&E1, &E2) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+
+                if (mbedtls_mpi_cmp_mpi(&P1, &P2) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+
+                if (mbedtls_mpi_cmp_mpi(&Q1, &Q2) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+#else
+                rsa1 = mbedtls_pk_rsa(*k1->pk);
+                rsa2 = mbedtls_pk_rsa(*k2->pk);
+                if (mbedtls_mpi_cmp_mpi(&rsa1->N, &rsa2->N) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+
+                if (mbedtls_mpi_cmp_mpi(&rsa1->E, &rsa2->E) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+
+                if (mbedtls_mpi_cmp_mpi(&rsa1->P, &rsa2->P) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+
+                if (mbedtls_mpi_cmp_mpi(&rsa1->Q, &rsa2->Q) != 0) {
+                    rc = 1;
+                    goto cleanup;
+                }
+#endif
             }
             break;
         }
         case SSH_KEYTYPE_ECDSA_P256:
         case SSH_KEYTYPE_ECDSA_P384:
-        case SSH_KEYTYPE_ECDSA_P521: {
+        case SSH_KEYTYPE_ECDSA_P521:
+        case SSH_KEYTYPE_SK_ECDSA: {
             mbedtls_ecp_keypair *ecdsa1 = k1->ecdsa;
             mbedtls_ecp_keypair *ecdsa2 = k2->ecdsa;
 
-            if (ecdsa1->grp.id != ecdsa2->grp.id) {
-                return 1;
+            if (ecdsa1->MBEDTLS_PRIVATE(grp).id !=
+                ecdsa2->MBEDTLS_PRIVATE(grp).id) {
+                rc = 1;
+                goto cleanup;
             }
 
-            if (mbedtls_mpi_cmp_mpi(&ecdsa1->Q.X, &ecdsa2->Q.X)) {
-                return 1;
+            if (mbedtls_mpi_cmp_mpi(&ecdsa1->MBEDTLS_PRIVATE(Q).MBEDTLS_PRIVATE(X),
+                &ecdsa2->MBEDTLS_PRIVATE(Q).MBEDTLS_PRIVATE(X)))
+            {
+                rc = 1;
+                goto cleanup;
             }
 
-            if (mbedtls_mpi_cmp_mpi(&ecdsa1->Q.Y, &ecdsa2->Q.Y)) {
-                return 1;
+            if (mbedtls_mpi_cmp_mpi(&ecdsa1->MBEDTLS_PRIVATE(Q).MBEDTLS_PRIVATE(Y),
+                &ecdsa2->MBEDTLS_PRIVATE(Q).MBEDTLS_PRIVATE(Y)))
+            {
+                rc = 1;
+                goto cleanup;
             }
 
-            if (mbedtls_mpi_cmp_mpi(&ecdsa1->Q.Z, &ecdsa2->Q.Z)) {
-                return 1;
+            if (mbedtls_mpi_cmp_mpi(&ecdsa1->MBEDTLS_PRIVATE(Q).MBEDTLS_PRIVATE(Z),
+                &ecdsa2->MBEDTLS_PRIVATE(Q).MBEDTLS_PRIVATE(Z)))
+            {
+                rc = 1;
+                goto cleanup;
             }
 
             if (what == SSH_KEY_CMP_PRIVATE) {
-                if (mbedtls_mpi_cmp_mpi(&ecdsa1->d, &ecdsa2->d)) {
-                    return 1;
+                if (mbedtls_mpi_cmp_mpi(&ecdsa1->MBEDTLS_PRIVATE(d),
+                    &ecdsa2->MBEDTLS_PRIVATE(d)))
+                {
+                    rc = 1;
+                    goto cleanup;
                 }
             }
 
             break;
         }
         case SSH_KEYTYPE_ED25519:
+        case SSH_KEYTYPE_SK_ED25519:
             /* ed25519 keys handled globally */
-            return 0;
+            rc = 1;
+            break;
         default:
-            return 1;
+            rc = 1;
+	    break;
     }
 
-    return 0;
+cleanup:
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi_free(&N1);
+    mbedtls_mpi_free(&N2);
+    mbedtls_mpi_free(&P1);
+    mbedtls_mpi_free(&P2);
+    mbedtls_mpi_free(&Q1);
+    mbedtls_mpi_free(&Q2);
+    mbedtls_mpi_free(&E1);
+    mbedtls_mpi_free(&E2);
+#endif
+    return rc;
 }
 
 ssh_string make_ecpoint_string(const mbedtls_ecp_group *g, const
@@ -636,19 +858,40 @@ static const char* pki_key_ecdsa_nid_to_char(int nid)
     return "unknown";
 }
 
-ssh_string pki_publickey_to_blob(const ssh_key key)
+ssh_string pki_key_to_blob(const ssh_key key, enum ssh_key_e type)
 {
     ssh_buffer buffer = NULL;
     ssh_string type_s = NULL;
     ssh_string e = NULL;
     ssh_string n = NULL;
+    ssh_string p = NULL;
+    ssh_string q = NULL;
+    ssh_string d = NULL;
+    ssh_string iqmp = NULL;
     ssh_string str = NULL;
     int rc;
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi E = {0};
+    mbedtls_mpi N = {0};
+    mbedtls_mpi D = {0};
+    mbedtls_mpi IQMP = {0};
+    mbedtls_mpi P = {0};
+    mbedtls_mpi Q = {0};
+
+    mbedtls_mpi_init(&E);
+    mbedtls_mpi_init(&N);
+    mbedtls_mpi_init(&D);
+    mbedtls_mpi_init(&IQMP);
+    mbedtls_mpi_init(&P);
+    mbedtls_mpi_init(&Q);
+#endif
 
     buffer = ssh_buffer_new();
     if (buffer == NULL) {
         return NULL;
     }
+    /* The buffer will contain sensitive information. Make sure it is erased */
+    ssh_buffer_set_secure(buffer);
 
     if (key->cert != NULL) {
         rc = ssh_buffer_add_buffer(buffer, key->cert);
@@ -674,109 +917,241 @@ ssh_string pki_publickey_to_blob(const ssh_key key)
     }
 
     switch (key->type) {
-        case SSH_KEYTYPE_RSA: {
-            mbedtls_rsa_context *rsa;
-            if (mbedtls_pk_can_do(key->rsa, MBEDTLS_PK_RSA) == 0) {
-                SSH_BUFFER_FREE(buffer);
-                return NULL;
-            }
+    case SSH_KEYTYPE_RSA: {
+        mbedtls_rsa_context *rsa = NULL;
+        mbedtls_mpi *E_ptr = NULL, *N_ptr = NULL;
 
-            rsa = mbedtls_pk_rsa(*key->rsa);
-
-            e = ssh_make_bignum_string(&rsa->E);
-            if (e == NULL) {
-                goto fail;
-            }
-
-            n = ssh_make_bignum_string(&rsa->N);
-            if (n == NULL) {
-                goto fail;
-            }
-
-            if (ssh_buffer_add_ssh_string(buffer, e) < 0) {
-                goto fail;
-            }
-
-            if (ssh_buffer_add_ssh_string(buffer, n) < 0) {
-                goto fail;
-            }
-
-            ssh_string_burn(e);
-            SSH_STRING_FREE(e);
-            e = NULL;
-            ssh_string_burn(n);
-            SSH_STRING_FREE(n);
-            n = NULL;
-
-            break;
+        if (mbedtls_pk_can_do(key->pk, MBEDTLS_PK_RSA) == 0) {
+            SSH_BUFFER_FREE(buffer);
+            return NULL;
         }
-        case SSH_KEYTYPE_ECDSA_P256:
-        case SSH_KEYTYPE_ECDSA_P384:
-        case SSH_KEYTYPE_ECDSA_P521:
-            type_s =
-                ssh_string_from_char(pki_key_ecdsa_nid_to_char(key->ecdsa_nid));
-            if (type_s == NULL) {
-                SSH_BUFFER_FREE(buffer);
-                return NULL;
-            }
 
-            rc = ssh_buffer_add_ssh_string(buffer, type_s);
-            SSH_STRING_FREE(type_s);
+        rsa = mbedtls_pk_rsa(*key->pk);
+#if MBEDTLS_VERSION_MAJOR > 2
+        rc = mbedtls_rsa_export(rsa, &N, NULL, NULL, NULL, &E);
+        if (rc != 0) {
+            goto out;
+        }
+
+        E_ptr = &E;
+        N_ptr = &N;
+#else
+        E_ptr = &rsa->E;
+        N_ptr = &rsa->N;
+#endif
+
+        e = ssh_make_bignum_string(E_ptr);
+        if (e == NULL) {
+            goto out;
+        }
+
+        n = ssh_make_bignum_string(N_ptr);
+        if (n == NULL) {
+            goto out;
+        }
+
+        if (type == SSH_KEY_PUBLIC) {
+            /* The N and E parts are swapped in the public key export ! */
+            rc = ssh_buffer_add_ssh_string(buffer, e);
             if (rc < 0) {
-                SSH_BUFFER_FREE(buffer);
-                return NULL;
+                goto out;
             }
 
-            e = make_ecpoint_string(&key->ecdsa->grp, &key->ecdsa->Q);
+            rc = ssh_buffer_add_ssh_string(buffer, n);
+            if (rc < 0) {
+                goto out;
+            }
+        } else if (type == SSH_KEY_PRIVATE) {
+            mbedtls_mpi *P_ptr = NULL, *Q_ptr = NULL, *D_ptr = NULL;
+            mbedtls_mpi *IQMP_ptr = NULL;
 
-            if (e == NULL) {
-                SSH_BUFFER_FREE(buffer);
-                return NULL;
+            rc = ssh_buffer_add_ssh_string(buffer, n);
+            if (rc < 0) {
+                goto out;
             }
 
             rc = ssh_buffer_add_ssh_string(buffer, e);
             if (rc < 0) {
-                goto fail;
+                goto out;
             }
 
-            ssh_string_burn(e);
-            SSH_STRING_FREE(e);
-            e = NULL;
+#if MBEDTLS_VERSION_MAJOR > 2
+            rc = mbedtls_rsa_export(rsa, NULL, &P, &Q, &D, NULL);
+            if (rc != 0) {
+                goto out;
+            }
 
-            break;
-        case SSH_KEYTYPE_ED25519:
+            rc = mbedtls_rsa_export_crt(rsa, NULL, NULL, &IQMP);
+            if (rc != 0) {
+                goto out;
+            }
+
+            P_ptr = &P;
+            Q_ptr = &Q;
+            D_ptr = &D;
+            IQMP_ptr = &IQMP;
+#else
+            P_ptr = &rsa->P;
+            Q_ptr = &rsa->Q;
+            D_ptr = &rsa->D;
+            IQMP_ptr = &rsa->QP;
+#endif
+
+            p = ssh_make_bignum_string(P_ptr);
+            if (p == NULL) {
+                goto out;
+            }
+
+            q = ssh_make_bignum_string(Q_ptr);
+            if (q == NULL) {
+                goto out;
+            }
+
+            d = ssh_make_bignum_string(D_ptr);
+            if (d == NULL) {
+                goto out;
+            }
+
+            iqmp = ssh_make_bignum_string(IQMP_ptr);
+            if (iqmp == NULL) {
+                goto out;
+            }
+
+            rc = ssh_buffer_add_ssh_string(buffer, d);
+            if (rc < 0) {
+                goto out;
+            }
+
+            rc = ssh_buffer_add_ssh_string(buffer, iqmp);
+            if (rc < 0) {
+                goto out;
+            }
+
+            rc = ssh_buffer_add_ssh_string(buffer, p);
+            if (rc < 0) {
+                goto out;
+            }
+
+            rc = ssh_buffer_add_ssh_string(buffer, q);
+            if (rc < 0) {
+                goto out;
+            }
+        }
+        break;
+    }
+    case SSH_KEYTYPE_ECDSA_P256:
+    case SSH_KEYTYPE_ECDSA_P384:
+    case SSH_KEYTYPE_ECDSA_P521:
+    case SSH_KEYTYPE_SK_ECDSA:
+        type_s =
+            ssh_string_from_char(pki_key_ecdsa_nid_to_char(key->ecdsa_nid));
+        if (type_s == NULL) {
+            SSH_BUFFER_FREE(buffer);
+            return NULL;
+        }
+
+        rc = ssh_buffer_add_ssh_string(buffer, type_s);
+        SSH_STRING_FREE(type_s);
+        if (rc < 0) {
+            SSH_BUFFER_FREE(buffer);
+            return NULL;
+        }
+
+        e = make_ecpoint_string(&key->ecdsa->MBEDTLS_PRIVATE(grp),
+                                &key->ecdsa->MBEDTLS_PRIVATE(Q));
+
+        if (e == NULL) {
+            SSH_BUFFER_FREE(buffer);
+            return NULL;
+        }
+
+        rc = ssh_buffer_add_ssh_string(buffer, e);
+        if (rc < 0) {
+            goto out;
+        }
+
+        if (type == SSH_KEY_PRIVATE) {
+            d = ssh_make_bignum_string(&key->ecdsa->MBEDTLS_PRIVATE(d));
+
+            if (d == NULL) {
+                SSH_BUFFER_FREE(buffer);
+                goto out;
+            }
+
+            rc = ssh_buffer_add_ssh_string(buffer, d);
+            if (rc < 0) {
+                goto out;
+            }
+        } else if (key->type == SSH_KEYTYPE_SK_ECDSA) {
+            /* public key can contain certificate sk information */
+            rc = ssh_buffer_add_ssh_string(buffer, key->sk_application);
+            if (rc < 0) {
+                goto out;
+            }
+        }
+        break;
+    case SSH_KEYTYPE_ED25519:
+    case SSH_KEYTYPE_SK_ED25519:
+        if (type == SSH_KEY_PUBLIC) {
             rc = pki_ed25519_public_key_to_blob(buffer, key);
-            if (rc != SSH_OK) {
-                goto fail;
+            if (rc == SSH_ERROR) {
+                goto out;
             }
-            break;
-        default:
-            goto fail;
+            /* public key can contain certificate sk information */
+            if (key->type == SSH_KEYTYPE_SK_ED25519) {
+                rc = ssh_buffer_add_ssh_string(buffer, key->sk_application);
+                if (rc < 0) {
+                    goto out;
+                }
+            }
+        } else {
+            rc = pki_ed25519_private_key_to_blob(buffer, key);
+            if (rc == SSH_ERROR) {
+                goto out;
+            }
+        }
+        break;
+    default:
+        goto out;
     }
 makestring:
     str = ssh_string_new(ssh_buffer_get_len(buffer));
     if (str == NULL) {
-        goto fail;
+        goto out;
     }
 
-    rc = ssh_string_fill(str, ssh_buffer_get(buffer),
-            ssh_buffer_get_len(buffer));
+    rc = ssh_string_fill(str,
+                         ssh_buffer_get(buffer),
+                         ssh_buffer_get_len(buffer));
     if (rc < 0) {
-        goto fail;
+        ssh_string_burn(str);
+        SSH_STRING_FREE(str);
     }
 
+out:
     SSH_BUFFER_FREE(buffer);
-    return str;
-fail:
-    SSH_BUFFER_FREE(buffer);
-    ssh_string_burn(str);
-    SSH_STRING_FREE(str);
     ssh_string_burn(e);
     SSH_STRING_FREE(e);
     ssh_string_burn(n);
     SSH_STRING_FREE(n);
+    ssh_string_burn(d);
+    SSH_STRING_FREE(d);
+    ssh_string_burn(iqmp);
+    SSH_STRING_FREE(iqmp);
+    ssh_string_burn(p);
+    SSH_STRING_FREE(p);
+    ssh_string_burn(q);
+    SSH_STRING_FREE(q);
+#if MBEDTLS_VERSION_MAJOR > 2
+    mbedtls_mpi_free(&N);
+    mbedtls_mpi_free(&E);
+    mbedtls_mpi_free(&D);
+    mbedtls_mpi_free(&IQMP);
+    mbedtls_mpi_free(&P);
+    mbedtls_mpi_free(&Q);
+#endif
 
-    return NULL;
+    return str;
 }
 
 ssh_string pki_signature_to_blob(const ssh_signature sig)
@@ -790,9 +1165,9 @@ ssh_string pki_signature_to_blob(const ssh_signature sig)
         case SSH_KEYTYPE_ECDSA_P256:
         case SSH_KEYTYPE_ECDSA_P384:
         case SSH_KEYTYPE_ECDSA_P521: {
-            ssh_string r;
-            ssh_string s;
-            ssh_buffer b;
+            ssh_string r = NULL;
+            ssh_string s = NULL;
+            ssh_buffer b = NULL;
             int rc;
 
             b = ssh_buffer_new();
@@ -832,15 +1207,20 @@ ssh_string pki_signature_to_blob(const ssh_signature sig)
                 return NULL;
             }
 
-            ssh_string_fill(sig_blob, ssh_buffer_get(b), ssh_buffer_get_len(b));
+            rc = ssh_string_fill(sig_blob, ssh_buffer_get(b), ssh_buffer_get_len(b));
             SSH_BUFFER_FREE(b);
+            if (rc < 0) {
+                SSH_STRING_FREE(sig_blob);
+                return NULL;
+            }
+
             break;
         }
         case SSH_KEYTYPE_ED25519:
             sig_blob = pki_ed25519_signature_to_blob(sig);
             break;
         default:
-            SSH_LOG(SSH_LOG_WARN, "Unknown signature key type: %s",
+            SSH_LOG(SSH_LOG_TRACE, "Unknown signature key type: %s",
                     sig->type_c);
             return NULL;
     }
@@ -859,21 +1239,21 @@ static ssh_signature pki_signature_from_rsa_blob(const ssh_key pubkey, const
     size_t rsalen = 0;
     size_t len = ssh_string_len(sig_blob);
 
-    if (pubkey->rsa == NULL) {
-        SSH_LOG(SSH_LOG_WARN, "Pubkey RSA field NULL");
+    if (pubkey->pk == NULL) {
+        SSH_LOG(SSH_LOG_TRACE, "Pubkey RSA field NULL");
         goto errout;
     }
 
-    rsalen = mbedtls_pk_get_bitlen(pubkey->rsa) / 8;
+    rsalen = mbedtls_pk_get_bitlen(pubkey->pk) / 8;
     if (len > rsalen) {
-        SSH_LOG(SSH_LOG_WARN,
+        SSH_LOG(SSH_LOG_TRACE,
                 "Signature is too big: %lu > %lu",
                 (unsigned long) len,
                 (unsigned long) rsalen);
         goto errout;
     }
 #ifdef DEBUG_CRYPTO
-    SSH_LOG(SSH_LOG_WARN, "RSA signature len: %lu", (unsigned long)len);
+    SSH_LOG(SSH_LOG_TRACE, "RSA signature len: %lu", (unsigned long)len);
     ssh_log_hexdump("RSA signature", ssh_string_data(sig_blob), len);
 #endif
 
@@ -914,7 +1294,7 @@ ssh_signature pki_signature_from_blob(const ssh_key pubkey,
     int rc;
 
     if (ssh_key_type_plain(pubkey->type) != type) {
-        SSH_LOG(SSH_LOG_WARN,
+        SSH_LOG(SSH_LOG_TRACE,
                 "Incompatible public key provided (%d) expecting (%d)",
                 type,
                 pubkey->type);
@@ -939,10 +1319,11 @@ ssh_signature pki_signature_from_blob(const ssh_key pubkey,
             break;
         case SSH_KEYTYPE_ECDSA_P256:
         case SSH_KEYTYPE_ECDSA_P384:
-        case SSH_KEYTYPE_ECDSA_P521: {
-            ssh_buffer b;
-            ssh_string r;
-            ssh_string s;
+        case SSH_KEYTYPE_ECDSA_P521:
+        case SSH_KEYTYPE_SK_ECDSA: {
+            ssh_buffer b = NULL;
+            ssh_string r = NULL;
+            ssh_string s = NULL;
             size_t rlen;
 
             b = ssh_buffer_new();
@@ -998,7 +1379,7 @@ ssh_signature pki_signature_from_blob(const ssh_key pubkey,
             }
 
             if (rlen != 0) {
-                SSH_LOG(SSH_LOG_WARN, "Signature has remaining bytes in inner "
+                SSH_LOG(SSH_LOG_TRACE, "Signature has remaining bytes in inner "
                         "sigblob: %lu",
                         (unsigned long)rlen);
                 ssh_signature_free(sig);
@@ -1008,6 +1389,7 @@ ssh_signature pki_signature_from_blob(const ssh_key pubkey,
             break;
         }
         case SSH_KEYTYPE_ED25519:
+        case SSH_KEYTYPE_SK_ED25519:
             rc = pki_signature_from_ed25519_blob(sig, sig_blob);
             if (rc == SSH_ERROR) {
                 ssh_signature_free(sig);
@@ -1015,7 +1397,7 @@ ssh_signature pki_signature_from_blob(const ssh_key pubkey,
             }
             break;
         default:
-            SSH_LOG(SSH_LOG_WARN, "Unknown signature type");
+            SSH_LOG(SSH_LOG_TRACE, "Unknown signature type");
             return NULL;
     }
 
@@ -1031,6 +1413,7 @@ static ssh_string rsa_do_sign_hash(const unsigned char *digest,
     mbedtls_md_type_t md = 0;
     unsigned char *sig = NULL;
     size_t slen;
+    size_t sig_size;
     int ok;
 
     switch (hash_type) {
@@ -1045,11 +1428,12 @@ static ssh_string rsa_do_sign_hash(const unsigned char *digest,
         break;
     case SSH_DIGEST_AUTO:
     default:
-        SSH_LOG(SSH_LOG_WARN, "Incompatible key algorithm");
+        SSH_LOG(SSH_LOG_TRACE, "Incompatible key algorithm");
         return NULL;
     }
 
-    sig = malloc(mbedtls_pk_get_bitlen(privkey) / 8);
+    sig_size = mbedtls_pk_get_bitlen(privkey) / 8;
+    sig = malloc(sig_size);
     if (sig == NULL) {
         return NULL;
     }
@@ -1059,6 +1443,9 @@ static ssh_string rsa_do_sign_hash(const unsigned char *digest,
                          digest,
                          dlen,
                          sig,
+#if MBEDTLS_VERSION_MAJOR > 2
+                         sig_size,
+#endif
                          &slen,
                          mbedtls_ctr_drbg_random,
                          ssh_get_mbedtls_ctr_drbg_context());
@@ -1074,9 +1461,13 @@ static ssh_string rsa_do_sign_hash(const unsigned char *digest,
         return NULL;
     }
 
-    ssh_string_fill(sig_blob, sig, slen);
+    ok = ssh_string_fill(sig_blob, sig, slen);
     explicit_bzero(sig, slen);
     SAFE_FREE(sig);
+    if (ok < 0) {
+        SSH_STRING_FREE(sig_blob);
+        return NULL;
+    }
 
     return sig_blob;
 }
@@ -1101,7 +1492,7 @@ ssh_signature pki_do_sign_hash(const ssh_key privkey,
 
     switch(privkey->type) {
         case SSH_KEYTYPE_RSA:
-            sig->rsa_sig = rsa_do_sign_hash(hash, hlen, privkey->rsa, hash_type);
+            sig->rsa_sig = rsa_do_sign_hash(hash, hlen, privkey->pk, hash_type);
             if (sig->rsa_sig == NULL) {
                 ssh_signature_free(sig);
                 return NULL;
@@ -1121,10 +1512,10 @@ ssh_signature pki_do_sign_hash(const ssh_key privkey,
                 return NULL;
             }
 
-            rc = mbedtls_ecdsa_sign(&privkey->ecdsa->grp,
+            rc = mbedtls_ecdsa_sign(&privkey->ecdsa->MBEDTLS_PRIVATE(grp),
                                     sig->ecdsa_sig.r,
                                     sig->ecdsa_sig.s,
-                                    &privkey->ecdsa->d,
+                                    &privkey->ecdsa->MBEDTLS_PRIVATE(d),
                                     hash,
                                     hlen,
                                     mbedtls_ctr_drbg_random,
@@ -1291,6 +1682,8 @@ int pki_verify_data_signature(ssh_signature signature,
         break;
     case SSH_DIGEST_AUTO:
         if (pubkey->type == SSH_KEYTYPE_ED25519 ||
+            pubkey->type == SSH_KEYTYPE_ED25519_CERT01 ||
+            pubkey->type == SSH_KEYTYPE_SK_ED25519 ||
             pubkey->type == SSH_KEYTYPE_ED25519_CERT01)
         {
             verify_input = input;
@@ -1307,9 +1700,12 @@ int pki_verify_data_signature(ssh_signature signature,
     switch (pubkey->type) {
         case SSH_KEYTYPE_RSA:
         case SSH_KEYTYPE_RSA_CERT01:
-            rc = mbedtls_pk_verify(pubkey->rsa, md, hash, hlen,
-                    ssh_string_data(signature->rsa_sig),
-                    ssh_string_len(signature->rsa_sig));
+            rc = mbedtls_pk_verify(pubkey->pk,
+                                   md,
+                                   hash,
+                                   hlen,
+                                   ssh_string_data(signature->rsa_sig),
+                                   ssh_string_len(signature->rsa_sig));
             if (rc != 0) {
                 char error_buf[100];
                 mbedtls_strerror(rc, error_buf, 100);
@@ -1323,8 +1719,11 @@ int pki_verify_data_signature(ssh_signature signature,
         case SSH_KEYTYPE_ECDSA_P256_CERT01:
         case SSH_KEYTYPE_ECDSA_P384_CERT01:
         case SSH_KEYTYPE_ECDSA_P521_CERT01:
-            rc = mbedtls_ecdsa_verify(&pubkey->ecdsa->grp, hash, hlen,
-                    &pubkey->ecdsa->Q, signature->ecdsa_sig.r,
+        case SSH_KEYTYPE_SK_ECDSA:
+        case SSH_KEYTYPE_SK_ECDSA_CERT01:
+            rc = mbedtls_ecdsa_verify(&pubkey->ecdsa->MBEDTLS_PRIVATE(grp), hash,
+                    hlen, &pubkey->ecdsa->MBEDTLS_PRIVATE(Q),
+                    signature->ecdsa_sig.r,
                     signature->ecdsa_sig.s);
             if (rc != 0) {
                 char error_buf[100];
@@ -1336,6 +1735,8 @@ int pki_verify_data_signature(ssh_signature signature,
             break;
         case SSH_KEYTYPE_ED25519:
         case SSH_KEYTYPE_ED25519_CERT01:
+        case SSH_KEYTYPE_SK_ED25519:
+        case SSH_KEYTYPE_SK_ED25519_CERT01:
             rc = pki_ed25519_verify(pubkey, signature, verify_input, hlen);
             if (rc != SSH_OK) {
                 SSH_LOG(SSH_LOG_TRACE, "ED25519 error: Signature invalid");
@@ -1425,18 +1826,19 @@ int pki_privkey_build_ecdsa(ssh_key key, int nid, ssh_string e, ssh_string exp)
         goto fail;
     }
 
-    rc = mbedtls_ecp_copy(&keypair.Q, &Q);
+    rc = mbedtls_ecp_copy(&keypair.MBEDTLS_PRIVATE(Q), &Q);
     if (rc != 0) {
         goto fail;
     }
 
-    rc = mbedtls_ecp_group_copy(&keypair.grp, &group);
+    rc = mbedtls_ecp_group_copy(&keypair.MBEDTLS_PRIVATE(grp), &group);
     if (rc != 0) {
         goto fail;
     }
 
-    rc = mbedtls_mpi_read_binary(&keypair.d, ssh_string_data(exp),
-                                 ssh_string_len(exp));
+    rc = mbedtls_mpi_read_binary(&keypair.MBEDTLS_PRIVATE(d),
+                    ssh_string_data(exp),
+                    ssh_string_len(exp));
     if (rc != 0) {
         goto fail;
     }
@@ -1492,17 +1894,17 @@ int pki_pubkey_build_ecdsa(ssh_key key, int nid, ssh_string e)
         goto fail;
     }
 
-    rc = mbedtls_ecp_copy(&keypair.Q, &Q);
+    rc = mbedtls_ecp_copy(&keypair.MBEDTLS_PRIVATE(Q), &Q);
     if (rc != 0) {
         goto fail;
     }
 
-    rc = mbedtls_ecp_group_copy(&keypair.grp, &group);
+    rc = mbedtls_ecp_group_copy(&keypair.MBEDTLS_PRIVATE(grp), &group);
     if (rc != 0) {
         goto fail;
     }
 
-    mbedtls_mpi_init(&keypair.d);
+    mbedtls_mpi_init(&keypair.MBEDTLS_PRIVATE(d));
 
     rc = mbedtls_ecdsa_from_keypair(key->ecdsa, &keypair);
     if (rc != 0) {
@@ -1562,33 +1964,47 @@ int pki_key_generate_ecdsa(ssh_key key, int parameter)
     return SSH_OK;
 }
 
-int pki_privkey_build_dss(ssh_key key, ssh_string p, ssh_string q, ssh_string g,
-        ssh_string pubkey, ssh_string privkey)
+int ssh_key_size(ssh_key key)
 {
-    (void) key;
-    (void) p;
-    (void) q;
-    (void) g;
-    (void) pubkey;
-    (void) privkey;
-    return SSH_ERROR;
+    switch (key->type) {
+    case SSH_KEYTYPE_RSA:
+    case SSH_KEYTYPE_RSA_CERT01:
+    case SSH_KEYTYPE_RSA1:
+        return mbedtls_pk_get_bitlen(key->pk);
+    case SSH_KEYTYPE_ECDSA_P256:
+    case SSH_KEYTYPE_ECDSA_P256_CERT01:
+    case SSH_KEYTYPE_SK_ECDSA:
+    case SSH_KEYTYPE_SK_ECDSA_CERT01:
+        return 256;
+    case SSH_KEYTYPE_ECDSA_P384:
+    case SSH_KEYTYPE_ECDSA_P384_CERT01:
+        return 384;
+    case SSH_KEYTYPE_ECDSA_P521:
+    case SSH_KEYTYPE_ECDSA_P521_CERT01:
+        return 521;
+    case SSH_KEYTYPE_ED25519:
+    case SSH_KEYTYPE_ED25519_CERT01:
+    case SSH_KEYTYPE_SK_ED25519:
+    case SSH_KEYTYPE_SK_ED25519_CERT01:
+        /* ed25519 keys have fixed size */
+        return 255;
+    case SSH_KEYTYPE_DSS:   /* deprecated */
+    case SSH_KEYTYPE_DSS_CERT01:    /* deprecated */
+    case SSH_KEYTYPE_UNKNOWN:
+    default:
+        return SSH_ERROR;
+    }
 }
 
-int pki_pubkey_build_dss(ssh_key key, ssh_string p, ssh_string q, ssh_string g,
-        ssh_string pubkey)
+#ifdef WITH_PKCS11_URI
+int pki_uri_import(const char *uri_name, ssh_key *key, enum ssh_key_e key_type)
 {
+    (void) uri_name;
     (void) key;
-    (void) p;
-    (void) q;
-    (void) g;
-    (void) pubkey;
+    (void) key_type;
+    SSH_LOG(SSH_LOG_WARN,
+            "mbedcrypto does not support PKCS #11");
     return SSH_ERROR;
 }
-
-int pki_key_generate_dss(ssh_key key, int parameter)
-{
-    (void) key;
-    (void) parameter;
-    return SSH_ERROR;
-}
+#endif /* WITH_PKCS11_URI */
 #endif /* HAVE_LIBMBEDCRYPTO */
