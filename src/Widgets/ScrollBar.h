@@ -43,10 +43,10 @@ private:
 	void createConnections();
 
 Q_SIGNALS:
-	void pageChanged(int page) const;
-	void rangeChanged(qint64 minimum, qint64 maximum) const;
-	void singleStepChanged(int singleStep) const;
-	void valueChanged(qint64 value, qint64 oldValue) const;
+	void pageChanged(int page);
+	void rangeChanged(qint64 minimum, qint64 maximum);
+	void singleStepChanged(int singleStep);
+	void valueChanged(qint64 value, qint64 oldValue);
 
 private:
 	Q_DISABLE_COPY(ScrollBar)

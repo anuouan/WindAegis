@@ -5,36 +5,45 @@
 
 #include <QtGlobal>
 
+#include <cstdlib>
+
+// Minimal owning pointer for memory allocated with malloc()/calloc().
+// Ownership is transferred on move; copying is disabled.
 template <typename T>
 struct MemoryPointer {
 	typedef decltype(nullptr) nullptr_t;
 
 public:
-	MemoryPointer()
-		: uMemory({ 0 })
+	MemoryPointer() noexcept
+		: m_pointer(nullptr)
+		, m_alloced(false)
 	{}
 
 	MemoryPointer(const MemoryPointer &other) = delete;
-	MemoryPointer &MemoryPointer::operator=(const MemoryPointer &other) = delete;
+	MemoryPointer &operator=(const MemoryPointer &other) = delete;
 
-	MemoryPointer &MemoryPointer::operator=(nullptr_t) noexcept {
+	MemoryPointer &operator=(nullptr_t) noexcept {
 		free();
 
-		uMemory = { 0 };
 		return (*this);
 	}
 
-	MemoryPointer(MemoryPointer &&other) noexcept {
-		uMemory = other.uMemory;
-		other.uMemory = { 0 };
+	MemoryPointer(MemoryPointer &&other) noexcept
+		: m_pointer(other.m_pointer)
+		, m_alloced(other.m_alloced)
+	{
+		other.m_pointer = nullptr;
+		other.m_alloced = false;
 	}
 
-	MemoryPointer& MemoryPointer::operator=(MemoryPointer &&other) noexcept	{
+	MemoryPointer &operator=(MemoryPointer &&other) noexcept {
 		if (this != &other) {
 			free();
-			
-			uMemory = other.uMemory;
-			other.uMemory = { 0 };
+
+			m_pointer = other.m_pointer;
+			m_alloced = other.m_alloced;
+			other.m_pointer = nullptr;
+			other.m_alloced = false;
 		}
 		return (*this);
 	}
@@ -44,7 +53,7 @@ public:
 	}
 
 	inline T *data() const {
-		return static_cast<T *>(uMemory.pointer);
+		return m_pointer;
 	}
 
 	inline T *operator->() const {
@@ -64,27 +73,36 @@ public:
 	}
 
 	inline bool isNull() const {
-		return uMemory.pointer == NULL;
+		return m_pointer == nullptr;
+	}
+
+	// Takes ownership of a pointer allocated with malloc()/calloc().
+	void reset(T *pointer = nullptr) noexcept {
+		free();
+		m_pointer = pointer;
+		m_alloced = pointer != nullptr;
+	}
+
+	// Releases ownership without freeing the pointer.
+	T *release() noexcept {
+		T *pointer = m_pointer;
+		m_pointer = nullptr;
+		m_alloced = false;
+		return pointer;
 	}
 
 private:
-	void free() {
-		if (uMemory.alloced) {
-			::free(reinterpret_cast<void *>(uMemory.pointer));
-			uMemory = { 0 };
+	void free() noexcept {
+		if (m_alloced && m_pointer != nullptr) {
+			::free(static_cast<void *>(m_pointer));
 		}
+		m_pointer = nullptr;
+		m_alloced = false;
 	}
 
 private:
-	union MemoryUnion {
-		quint64 value;
-
-		struct {
-			quint64 alloced : 1;
-			quint64 pointer : 48;
-		};
-	};
-	MemoryUnion uMemory;
+	T *m_pointer;
+	bool m_alloced;
 };
 
 template <class T>

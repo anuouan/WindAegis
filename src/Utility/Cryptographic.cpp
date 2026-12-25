@@ -17,10 +17,10 @@
 #include "Cryptographic.h"
 
 #include <QByteArray>
-#include <qpassworddigestor.h>
+#include <QCryptographicHash>
 #include <QRandomGenerator>
 
-#include "openssl/evp.h"
+#include <mbedtls/cipher.h>
 
 constexpr int AES_256_IV_LENGTH			= 16;
 constexpr int AES_256_KEY_LENGTH		= 32;
@@ -32,36 +32,71 @@ QByteArray Cryptographic::decrypt(const QByteArray &data, const QByteArray &pbkd
 }
 
 QByteArray Cryptographic::doCrypt(QByteArray data, const QByteArray &key, const QByteArray &iv, int enc) {
-	QByteArray crypted(data.length() + EVP_MAX_BLOCK_LENGTH, '\0');
-	int cryptedLength = 0;
-	int length;
+	if (key.length() != AES_256_KEY_LENGTH || iv.length() != AES_256_IV_LENGTH) {
+		return QByteArray();
+	}
 
-	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+	const mbedtls_cipher_info_t *cipherInfo =
+		mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CBC);
+	if (cipherInfo == nullptr) {
+		return QByteArray();
+	}
 
-	EVP_CipherInit_ex(
-		ctx,
-		EVP_aes_256_cbc(),
-		nullptr,
-		reinterpret_cast<const uchar *>(key.constData()),
-		reinterpret_cast<const uchar *>(iv.constData()),
-		enc
-	);
+	mbedtls_cipher_context_t ctx;
+	mbedtls_cipher_init(&ctx);
 
-	EVP_CipherUpdate(
-		ctx,
-		reinterpret_cast<uchar *>(crypted.data()),
-		&length,
-		reinterpret_cast<const uchar *>(data.constData()),
-		data.length()
-	);
-	cryptedLength += length;
+	int rc = mbedtls_cipher_setup(&ctx, cipherInfo);
+	if (rc == 0) {
+		rc = mbedtls_cipher_setkey(
+			&ctx,
+			reinterpret_cast<const unsigned char *>(key.constData()),
+			key.length() * 8,
+			enc ? MBEDTLS_ENCRYPT : MBEDTLS_DECRYPT
+		);
+	}
+	if (rc == 0) {
+		rc = mbedtls_cipher_set_iv(
+			&ctx,
+			reinterpret_cast<const unsigned char *>(iv.constData()),
+			iv.length()
+		);
+	}
+	if (rc == 0) {
+		rc = mbedtls_cipher_reset(&ctx);
+	}
 
-	EVP_CipherFinal_ex(ctx, reinterpret_cast<uchar *>(crypted.data() + cryptedLength), &length);
-	cryptedLength += length;
+	const int blockSize = static_cast<int>(mbedtls_cipher_get_block_size(&ctx));
+	QByteArray crypted(data.length() + blockSize + 16, '\0');
+	size_t totalLength = 0;
 
-	EVP_CIPHER_CTX_free(ctx);
+	if (rc == 0) {
+		size_t olen = 0;
+		rc = mbedtls_cipher_update(
+			&ctx,
+			reinterpret_cast<const unsigned char *>(data.constData()),
+			static_cast<size_t>(data.length()),
+			reinterpret_cast<unsigned char *>(crypted.data()),
+			&olen
+		);
+		totalLength += olen;
+	}
+	if (rc == 0) {
+		size_t olen = 0;
+		rc = mbedtls_cipher_finish(
+			&ctx,
+			reinterpret_cast<unsigned char *>(crypted.data()) + totalLength,
+			&olen
+		);
+		totalLength += olen;
+	}
 
-	crypted.resize(cryptedLength);
+	mbedtls_cipher_free(&ctx);
+
+	if (rc != 0) {
+		return QByteArray();
+	}
+
+	crypted.resize(static_cast<int>(totalLength));
 	return crypted;
 }
 
@@ -80,8 +115,63 @@ QByteArray Cryptographic::key(const QByteArray &pbkdf2) {
 	return QByteArray::fromRawData(pbkdf2.constData(), AES_256_KEY_LENGTH);
 }
 
+namespace {
+
+// HMAC over a Qt supported digest. Qt's QMessageAuthenticationCode does not
+// handle the SHA-3 block size (72 bytes for SHA3-512) on all Qt 5 releases,
+// so the construction is implemented explicitly here.
+QByteArray hmacSha3_512(const QByteArray &key, const QByteArray &message) {
+	constexpr int BLOCK_SIZE = 72;	// SHA3-512 rate: 576 bits
+	constexpr int DIGEST_SIZE = 64;
+	Q_UNUSED(DIGEST_SIZE)
+
+	QByteArray normalizedKey = key;
+	if (normalizedKey.size() > BLOCK_SIZE) {
+		normalizedKey = QCryptographicHash::hash(normalizedKey, QCryptographicHash::Sha3_512);
+	}
+	normalizedKey.append(QByteArray(BLOCK_SIZE - normalizedKey.size(), '\0'));
+
+	QByteArray innerPad(BLOCK_SIZE, '\x36');
+	QByteArray outerPad(BLOCK_SIZE, '\x5c');
+	for (int i = 0; i < BLOCK_SIZE; i++) {
+		innerPad[i] = static_cast<char>(innerPad[i] ^ normalizedKey[i]);
+		outerPad[i] = static_cast<char>(outerPad[i] ^ normalizedKey[i]);
+	}
+
+	const QByteArray innerHash = QCryptographicHash::hash(innerPad + message, QCryptographicHash::Sha3_512);
+	return QCryptographicHash::hash(outerPad + innerHash, QCryptographicHash::Sha3_512);
+}
+
+} // namespace
+
 QByteArray Cryptographic::pbkdf2(const QByteArray &password, const QByteArray &salt) {
-	return QPasswordDigestor::deriveKeyPbkdf2(QCryptographicHash::Sha3_512, password, salt, PBKDF2_ITERATION_COUNT, PBKDF2_LENGTH);
+	constexpr int DIGEST_SIZE = 64;	// SHA3-512 output
+
+	QByteArray derivedKey;
+	derivedKey.reserve(PBKDF2_LENGTH);
+
+	for (quint32 blockIndex = 1; derivedKey.size() < PBKDF2_LENGTH; blockIndex++) {
+		QByteArray blockSalt = salt;
+		blockSalt.append(static_cast<char>((blockIndex >> 24) & 0xFF));
+		blockSalt.append(static_cast<char>((blockIndex >> 16) & 0xFF));
+		blockSalt.append(static_cast<char>((blockIndex >> 8) & 0xFF));
+		blockSalt.append(static_cast<char>(blockIndex & 0xFF));
+
+		QByteArray u = hmacSha3_512(password, blockSalt);
+		QByteArray t = u;
+
+		for (int iteration = 1; iteration < PBKDF2_ITERATION_COUNT; iteration++) {
+			u = hmacSha3_512(password, u);
+			for (int i = 0; i < DIGEST_SIZE; i++) {
+				t[i] = static_cast<char>(t[i] ^ u[i]);
+			}
+		}
+
+		derivedKey.append(t);
+	}
+
+	derivedKey.truncate(PBKDF2_LENGTH);
+	return derivedKey;
 }
 
 QByteArray Cryptographic::salt() {

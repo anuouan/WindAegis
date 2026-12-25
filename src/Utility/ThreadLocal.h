@@ -19,9 +19,10 @@
 
 #include <QObject>
 
+#include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
-#include <boost/thread.hpp>
 
 #include "Spin.h"
 
@@ -36,7 +37,7 @@ public:
 protected:
 	void stopWatchCurrentThread();
 	void watchCurrentThread();
-	virtual void clear(const boost::thread::id &id) = 0;
+	virtual void clear(const std::thread::id &id) = 0;
 
 private:
 	Q_DISABLE_COPY(ThreadLocalWatcher)
@@ -44,9 +45,11 @@ private:
 
 template <typename T>
 class ThreadLocal : public ThreadLocalWatcher {
+	// Q_OBJECT is intentionally omitted: moc does not support Q_OBJECT in
+	// class templates. ThreadLocalWatcher provides the QObject meta-object.
 public:
 	ThreadLocal()
-		: m_mainThreadId(boost::this_thread::get_id())
+		: m_mainThreadId(std::this_thread::get_id())
 	{
 		for (int i = 0; i < STATIC_LOCAL_COUNT; i++) {
 			m_staticLocals[i] = nullptr;
@@ -57,7 +60,9 @@ public:
 		clearAll();
 	}
 
-	void clear(const boost::thread::id &id) {
+	// Overrides ThreadLocalWatcher::clear(); invoked from the QThread::finished
+	// lambda installed by watchCurrentThread().
+	void clear(const std::thread::id &id) override {
 		std::lock_guard<SpinMutex> lock(m_mutex);
 
 		if (removeLocal(id)) {
@@ -84,7 +89,8 @@ public:
 	}
 
 	T *get() {
-		boost::thread::id id = boost::this_thread::get_id();
+		std::thread::id id = std::this_thread::get_id();
+		std::lock_guard<SpinMutex> lock(m_mutex);
 
 		for (const Local *local : m_staticLocals) {
 			if (local && local->id == id) {
@@ -93,8 +99,6 @@ public:
 		}
 
 		if (m_dynamicLocals) {
-			std::lock_guard<SpinMutex> lock(m_mutex);
-
 			for (const Local *local : *m_dynamicLocals) {
 				if (local && local->id == id) {
 					return local->ptr;
@@ -104,13 +108,13 @@ public:
 		return nullptr;
 	}
 
-	boost::thread::id mainThreadId() const {
+	std::thread::id mainThreadId() const {
 		return m_mainThreadId;
 	}
 
 	void reset(T *t) {
 		std::lock_guard<SpinMutex> lock(m_mutex);
-		boost::thread::id id = boost::this_thread::get_id();
+		std::thread::id id = std::this_thread::get_id();
 
 		bool removed = removeLocal(id);
 		bool added = addLocal(id, t);
@@ -129,7 +133,7 @@ public:
 	}
 
 private:
-	bool addLocal(const boost::thread::id &id, T *t) {
+	bool addLocal(const std::thread::id &id, T *t) {
 		if (t == nullptr) {
 			return false;
 		}
@@ -149,7 +153,7 @@ private:
 		return true;
 	}
 
-	bool removeLocal(const boost::thread::id &id) {
+	bool removeLocal(const std::thread::id &id) {
 		for (int i = 0; i < STATIC_LOCAL_COUNT; i++) {
 			Local *local = m_staticLocals[i];
 
@@ -180,10 +184,10 @@ private:
 	Q_DISABLE_COPY(ThreadLocal)
 
 	struct Local {
-		boost::thread::id id;
+		std::thread::id id;
 		T *ptr;
 
-		Local(boost::thread::id id_, T *ptr_)
+		Local(std::thread::id id_, T *ptr_)
 			: id(id_)
 			, ptr(ptr_)
 		{}
@@ -198,7 +202,7 @@ private:
 
 	Local *m_staticLocals[STATIC_LOCAL_COUNT];
 
-	boost::thread::id m_mainThreadId;
+	std::thread::id m_mainThreadId;
 	SpinMutex m_mutex;
 };
 

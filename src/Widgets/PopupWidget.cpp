@@ -19,12 +19,19 @@
 #include <QAction>
 #include <QApplication>
 #include <QDesktopWidget>
+#include <QGraphicsOpacityEffect>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QMouseEvent>
+#include <QPolygon>
+#include <QPropertyAnimation>
+#include <QRegion>
 #include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
 
-#include <private/qeffects_p.h>
+#include <algorithm>
+
 
 #define TRIANGLE_HEIGHT 18
 
@@ -56,7 +63,7 @@ PopupWidget::~PopupWidget() {
 		button->setChecked(false);
 	}
 	// Kill any running effect
-	qFadeEffect(0);
+	setGraphicsEffect(nullptr);
 }
 
 void PopupWidget::createLayout() {
@@ -220,7 +227,15 @@ void PopupWidget::show(Area hArea, Area vArea) {
 		move(newPos);
 		QWidget::show();
 
-		qFadeEffect(this, 200);
+		QGraphicsOpacityEffect *effect = new QGraphicsOpacityEffect(this);
+		effect->setOpacity(0.0);
+		setGraphicsEffect(effect);
+		QPropertyAnimation *animation = new QPropertyAnimation(effect, "opacity", this);
+		animation->setDuration(200);
+		animation->setStartValue(0.0);
+		animation->setEndValue(1.0);
+		animation->setEasingCurve(QEasingCurve::OutCubic);
+		animation->start(QAbstractAnimation::DeleteWhenStopped);
 		qApp->installEventFilter(this);
 	}
 }

@@ -22,18 +22,22 @@
 #include <QtAlgorithms>
 #include <QtGlobal>
 
-#define ROUND_UP_POW2(value)	{ (1 << (32 - qCountLeadingZeroBits(value))) }
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+#define ROUND_UP_POW2(value)	(1u << (32 - qCountLeadingZeroBits(static_cast<quint32>(value) - 1)))
 
 template <typename T>
 class CircularBuffer {
 public:
 	CircularBuffer(quint32 capacity)
 		: m_currentIndex(0) {
-		Q_ASSERT(capacity < (1 << 31));
+		Q_ASSERT(capacity > 0 && capacity < (1u << 31));
 
-		m_capacity = ROUND_UP_POW2(capacity);
+		m_capacity = static_cast<int>(ROUND_UP_POW2(capacity));
 		m_mask = m_capacity - 1;
-		m_buffer = static_cast<qint64 *>(calloc(m_capacity, sizeof(qint64)));
+		m_buffer = static_cast<T *>(calloc(m_capacity, sizeof(T)));
 
 		clear();
 	}
@@ -55,7 +59,7 @@ public:
 	int capacity() const { return m_capacity; }
 	void clear() {
 		m_currentIndex = -1;
-		memset(m_buffer, 0xFF, m_capacity * sizeof(qint64));
+		std::fill(m_buffer, m_buffer + m_capacity, static_cast<T>(-1));
 
 #ifdef _DEBUG
 		for (int i = 0; i < m_capacity; i++) {

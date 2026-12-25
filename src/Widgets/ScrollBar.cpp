@@ -19,6 +19,9 @@
 #include <QEvent>
 #include <QVariant>
 
+#include <algorithm>
+#include <climits>
+
 ScrollBar::ScrollBar(Qt::Orientation orientation, QWidget *parent /*= nullptr*/)
 	: QScrollBar(orientation, parent)
 {

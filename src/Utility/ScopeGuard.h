@@ -17,7 +17,11 @@
 #ifndef SCOPEGUARD_H
 #define SCOPEGUARD_H
 
+#include <functional>
+#include <utility>
+
 class ScopeGuard {
+public:
 	typedef std::function<void()> GuardFunction;
 
 public:

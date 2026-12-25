@@ -404,6 +404,7 @@ HMACCTX hmac_init(const void *key, int len, enum ssh_hmac_e type)
 
     switch (type) {
         case SSH_HMAC_SHA1:
+        case SSH_HMAC_SHA1_96:
             md_info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA1);
             break;
         case SSH_HMAC_SHA256:
@@ -411,6 +412,10 @@ HMACCTX hmac_init(const void *key, int len, enum ssh_hmac_e type)
             break;
         case SSH_HMAC_SHA512:
             md_info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA512);
+            break;
+        case SSH_HMAC_MD5:
+        case SSH_HMAC_MD5_96:
+            md_info = mbedtls_md_info_from_type(MBEDTLS_MD_MD5);
             break;
         default:
             goto error;
@@ -445,10 +450,18 @@ void hmac_update(HMACCTX c, const void *data, unsigned long len)
     mbedtls_md_hmac_update(c, data, len);
 }
 
-void hmac_final(HMACCTX c, unsigned char *hashmacbuf, unsigned int *len)
+void hmac_final(HMACCTX c, unsigned char *hashmacbuf, unsigned int *len, enum ssh_hmac_e type)
 {
     *len = mbedtls_md_get_size(c->md_info);
     mbedtls_md_hmac_finish(c, hashmacbuf);
+    switch (type) {
+        case SSH_HMAC_SHA1_96:
+        case SSH_HMAC_MD5_96:
+            *len = hmac_digest_len(type);
+            break;
+        default:
+            break;
+    }
     mbedtls_md_free(c);
     SAFE_FREE(c);
 }

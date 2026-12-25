@@ -23,7 +23,7 @@ void ThreadLocalWatcher::stopWatchCurrentThread() {
 }
 
 void ThreadLocalWatcher::watchCurrentThread() {
-	boost::thread::id id = boost::this_thread::get_id();
+	std::thread::id id = std::this_thread::get_id();
 
 	connect(QThread::currentThread(), &QThread::finished, this, [this, id]() {
 		clear(id);

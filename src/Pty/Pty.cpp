@@ -16,6 +16,8 @@
 
 #include "Pty.h"
 
+#include <utility>
+
 #ifdef Q_OS_WIN
 	#include <windows.h>
 	#include <QWinEventNotifier>
@@ -88,7 +90,7 @@ void Pty::setErrorString(const QString &errorString) {
 void Pty::uninstallWinProcessEventNotifier(void *handle) {
 	if (m_winProcessEventNotifier != nullptr
 		&& m_winProcessEventNotifier->handle() == handle) {
-		m_winProcessEventNotifier->deleteLater();
+		delete m_winProcessEventNotifier;
 		m_winProcessEventNotifier = nullptr;
 	}
 }

@@ -21,8 +21,10 @@
 
 #include "Pty.h"
 
+#include <memory>
+
 #ifdef Q_OS_WIN
-	#include <windows.h>
+	#include "ConPtyApi.h"
 #endif // Q_OS_WIN
 
 class PipeThread;
