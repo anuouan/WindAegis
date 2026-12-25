@@ -1,90 +1,158 @@
 #pragma once
 
+#include "ConnectionProfile.h"
+#include "session/SshSession.h"
+
 #include <QMainWindow>
+#include <QPointer>
 #include <QString>
 
+class QAction;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
-class QPushButton;
 class QSpinBox;
-class QThread;
+class QSplitter;
+class QStackedWidget;
+class QTabWidget;
+class QTimer;
+class QWidget;
 
-class ConPty;
+class ConnectionStore;
 class PopupWidget;
 class ScrollBar;
-class SshWorker;
+class TerminalTab;
 
 class MainWindow : public QMainWindow {
-	Q_OBJECT
+    Q_OBJECT
 
 public:
-	explicit MainWindow(QWidget *parent = nullptr);
-	~MainWindow() override;
+    explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
 
 public slots:
-	void startConPty();
-	void stopConPty();
+    /// Opens an interactive local shell tab (kept for the --screenshot demo mode).
+    void startConPty();
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private slots:
-	void onPtyReadyRead();
-	void onPtyError();
-	void sendConPtyInput();
-	void updateTelnetInfo();
-	void connectSsh();
-	void disconnectSsh();
-	void onSshOutput(const QString &text);
-	void onSshError(const QString &message);
-	void onSshFinished();
-	void runCryptoDemo();
-	void runRegexDemo();
-	void runUtilityChecks();
-	void showWidgetsPopup();
+    void onConnectionSelectionChanged();
+    void onConnectionActivated();
+    void onStoreChanged();
+    void onNewConnection();
+    void onEditConnection();
+    void onDeleteConnection();
+    void onConnectSelected();
+    void showConnectionContextMenu(const QPoint &pos);
+    void onTabChanged(int index);
+    void onTabCloseRequested(int index);
+    void onReconnect();
+    void onDisconnect();
+    void onCloseTab();
+    void onCopy();
+    void onPaste();
+    void onSelectAll();
+    void onZoomIn();
+    void onZoomOut();
+    void onZoomReset();
+    void onClearScrollback();
+    void onResetTerminal();
+    void onToggleSidebar();
+    void onShowTelnetInspector();
+    void onShowCryptoUtilities();
+    void onShowWidgets();
+    void onAbout();
+    void updateStatus();
+    void updateActions();
 
 private:
-	QWidget *createShellTab();
-	QWidget *createTelnetTab();
-	QWidget *createSshTab();
-	QWidget *createCryptoUtilitiesTab();
-	QWidget *createWidgetsTab();
+    // --- app shell ---
+    QWidget *createSidebar();
+    QWidget *createWelcomePage();
+    void createActions();
+    void createMenus();
+    void createToolBar();
+    void rebuildConnectionList(const QString &selectId = QString());
+    QString selectedProfileId() const;
+    void selectProfile(const QString &id);
 
-	// Local shell (ConPTY)
-	QPlainTextEdit *m_ptyOutput = nullptr;
-	QLineEdit *m_ptyInput = nullptr;
-	QPushButton *m_ptyStartButton = nullptr;
-	QPushButton *m_ptyStopButton = nullptr;
-	QLabel *m_ptyStatus = nullptr;
-	ConPty *m_conpty = nullptr;
+    // --- sessions ---
+    TerminalTab *currentTerminalTab() const;
+    TerminalTab *connectProfile(const ConnectionProfile &profile,
+                                const ConnectionCredentials &credentials,
+                                SshSession::Options::HostKeyPolicy policy = SshSession::Options::Ask);
+    void promptAndConnect(const QString &profileId);
+    void handleHostKeyPrompt(TerminalTab *tab, int status, const QString &fingerprint,
+                             const QString &keyType, const QString &host, quint16 port,
+                             bool canRemember);
+    void shutdownSessions();
+    void openDiagnosticsTab(QWidget *page, const QString &title, QPointer<QWidget> *slot);
+    void forgetDiagnosticsTab(QWidget *page);
 
-	// Telnet inspector
-	QSpinBox *m_telnetCommandCode = nullptr;
-	QLabel *m_telnetCommandName = nullptr;
-	QSpinBox *m_telnetOptionCode = nullptr;
-	QLabel *m_telnetOptionName = nullptr;
-	QListWidget *m_telnetOptionList = nullptr;
+    // --- diagnostics tabs (preserved from the original component demo) ---
+    QWidget *createTelnetTab();
+    QWidget *createCryptoUtilitiesTab();
+    QWidget *createWidgetsTab();
+    void updateTelnetInfo();
+    void runCryptoDemo();
+    void runRegexDemo();
+    void runUtilityChecks();
+    void showWidgetsPopup();
 
-	// SSH client
-	QLineEdit *m_sshHost = nullptr;
-	QLineEdit *m_sshPort = nullptr;
-	QLineEdit *m_sshUser = nullptr;
-	QLineEdit *m_sshPassword = nullptr;
-	QLineEdit *m_sshCommand = nullptr;
-	QPushButton *m_sshConnectButton = nullptr;
-	QPushButton *m_sshDisconnectButton = nullptr;
-	QPlainTextEdit *m_sshOutput = nullptr;
-	QLabel *m_sshStatus = nullptr;
-	QThread *m_sshThread = nullptr;
-	SshWorker *m_sshWorker = nullptr;
+    ConnectionStore *m_store = nullptr;
 
-	// Crypto & utilities
-	QLineEdit *m_cryptoPassword = nullptr;
-	QPlainTextEdit *m_cryptoOutput = nullptr;
-	QPlainTextEdit *m_regexOutput = nullptr;
-	QPlainTextEdit *m_utilityOutput = nullptr;
+    QSplitter *m_splitter = nullptr;
+    QWidget *m_sidebar = nullptr;
+    QListWidget *m_connectionList = nullptr;
+    QAction *m_actEditConnection = nullptr;
+    QAction *m_actDeleteConnection = nullptr;
+    QAction *m_actConnectSelected = nullptr;
 
-	// Widgets showcase
-	ScrollBar *m_scrollBar = nullptr;
-	QLabel *m_scrollValueLabel = nullptr;
-	PopupWidget *m_popup = nullptr;
+    QStackedWidget *m_stack = nullptr;
+    QWidget *m_welcomePage = nullptr;
+    QTabWidget *m_tabs = nullptr;
+
+    QLabel *m_statusLabel = nullptr;
+    QLabel *m_endpointLabel = nullptr;
+    QLabel *m_cursorLabel = nullptr;
+    QLabel *m_sizeLabel = nullptr;
+    QTimer *m_statusTimer = nullptr;
+
+    // Actions whose enabled state depends on the active tab.
+    QAction *m_actReconnect = nullptr;
+    QAction *m_actDisconnect = nullptr;
+    QAction *m_actCloseTab = nullptr;
+    QAction *m_actCopy = nullptr;
+    QAction *m_actPaste = nullptr;
+    QAction *m_actSelectAll = nullptr;
+    QAction *m_actZoomIn = nullptr;
+    QAction *m_actZoomOut = nullptr;
+    QAction *m_actZoomReset = nullptr;
+    QAction *m_actClearScrollback = nullptr;
+    QAction *m_actResetTerminal = nullptr;
+    QAction *m_actToggleSidebar = nullptr;
+
+    // Diagnostics: Telnet inspector
+    QPointer<QWidget> m_telnetTab;
+    QPointer<QSpinBox> m_telnetCommandCode;
+    QPointer<QLabel> m_telnetCommandName;
+    QPointer<QSpinBox> m_telnetOptionCode;
+    QPointer<QLabel> m_telnetOptionName;
+    QPointer<QListWidget> m_telnetOptionList;
+
+    // Diagnostics: Crypto & utilities
+    QPointer<QWidget> m_cryptoTab;
+    QPointer<QLineEdit> m_cryptoPassword;
+    QPointer<QPlainTextEdit> m_cryptoOutput;
+    QPointer<QPlainTextEdit> m_regexOutput;
+    QPointer<QPlainTextEdit> m_utilityOutput;
+
+    // Diagnostics: Widgets showcase
+    QPointer<QWidget> m_widgetsTab;
+    QPointer<ScrollBar> m_scrollBar;
+    QPointer<QLabel> m_scrollValueLabel;
+    QPointer<PopupWidget> m_popup;
 };

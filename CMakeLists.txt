@@ -14,7 +14,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Network)
 
 # ---------------------------------------------------------------------------
 # External dependencies.
@@ -138,17 +138,37 @@ target_compile_definitions(windterm_widgets PUBLIC ${WT_COMMON_DEFINITIONS})
 # Runnable demo application.
 # ---------------------------------------------------------------------------
 add_executable(windterm_demo
+    demo/ConnectionDialog.cpp
+    demo/ConnectionDialog.h
+    demo/ConnectionProfile.cpp
+    demo/ConnectionProfile.h
+    demo/ConnectionStore.cpp
+    demo/ConnectionStore.h
     demo/MainWindow.cpp
     demo/MainWindow.h
     demo/SelfTest.cpp
     demo/SelfTest.h
-    demo/SshWorker.cpp
-    demo/SshWorker.h
+    demo/TerminalTab.cpp
+    demo/TerminalTab.h
     demo/main.cpp
+    demo/session/LocalSession.cpp
+    demo/session/LocalSession.h
+    demo/session/SshSession.cpp
+    demo/session/SshSession.h
+    demo/session/TelnetSession.cpp
+    demo/session/TelnetSession.h
+    demo/session/TerminalSession.cpp
+    demo/session/TerminalSession.h
+    demo/terminal/TerminalEmulator.cpp
+    demo/terminal/TerminalEmulator.h
+    demo/terminal/TerminalView.cpp
+    demo/terminal/TerminalView.h
 )
 
 target_include_directories(windterm_demo PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/demo"
+    "${CMAKE_CURRENT_SOURCE_DIR}/demo/session"
+    "${CMAKE_CURRENT_SOURCE_DIR}/demo/terminal"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Onigmo"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/libssh/include"
     "${WT_LIBSSH_BUILD_DIR}/include"
@@ -171,6 +191,7 @@ target_link_libraries(windterm_demo PRIVATE
     "${WT_ZLIB_LIBRARY}"
     Qt5::Widgets
     Qt5::Gui
+    Qt5::Network
     Qt5::Core
     ws2_32
     advapi32
@@ -203,6 +224,7 @@ if(WIN32)
                 "${_wt_qt_bin_dir}/Qt5Core.dll"
                 "${_wt_qt_bin_dir}/Qt5Gui.dll"
                 "${_wt_qt_bin_dir}/Qt5Widgets.dll"
+                "${_wt_qt_bin_dir}/Qt5Network.dll"
                 "${_wt_mingw_bin}/libgcc_s_seh-1.dll"
                 "${_wt_mingw_bin}/libstdc++-6.dll"
                 "${_wt_mingw_bin}/libwinpthread-1.dll")

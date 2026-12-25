@@ -1,6 +1,117 @@
-# 本地构建输出
-/build-demo/
+# ---------------------------------------------------------------------------
+# WindAegis 提交策略：仓库只保存源代码和构建脚本。
+# 文档、图片、编译产物、二进制文件、日志以及本机/IDE 配置均不提交。
+# ---------------------------------------------------------------------------
 
-# 环境安装日志 / 工具生成文件
-/aqtinstall.log
-/src/libssh/compile_commands.json
+# --- 构建目录与 CMake / Qt 生成文件 ---
+/build*/
+/build-*/
+cmake-build-*/
+/out/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+install_manifest.txt
+CTestTestfile.cmake
+compile_commands.json
+*_autogen/
+moc_*.cpp
+moc_*.h
+qrc_*.cpp
+ui_*.h
+qmake.stash
+build.ninja
+rules.ninja
+.ninja_deps
+.ninja_log
+*.ninja
+
+# --- 编译产物与二进制文件 ---
+*.o
+*.obj
+*.lo
+*.la
+*.a
+*.lib
+*.dll
+*.dylib
+*.so
+*.so.*
+*.exe
+*.com
+*.pdb
+*.ilk
+*.idb
+*.exp
+*.pyc
+*.pyo
+__pycache__/
+*.class
+*.jar
+*.dSYM/
+*.app/
+
+# --- 文档、图片及其他非代码资源 ---
+*.md
+*.markdown
+*.rst
+*.dox
+*.pdf
+*.doc
+*.docx
+*.odt
+*.html
+*.htm
+*.css
+*.svg
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.ico
+*.bmp
+*.webp
+*.ja
+*.txt
+!CMakeLists.txt
+doc/
+docs/
+documentation/
+images/
+AUTHORS
+ChangeLog
+HISTORY
+INSTALL
+README
+README.*
+SubmittingPatches
+FAQ
+FAQ.ja
+RE
+RE.ja
+API
+API.ja
+
+# --- IDE / 编辑器 / CI 配置 ---
+.vscode/
+.idea/
+*.user
+*.pro.user
+*.autosave
+*~
+*.swp
+*.swo
+*.bak
+.editorconfig
+.arcconfig
+.gitlab-ci.yml
+
+# --- 日志、本地环境与敏感文件 ---
+*.log
+.env
+.env.*
+*.pem
+*.key
+*credentials*.json
+*secret*.json
+/ssh-probe/

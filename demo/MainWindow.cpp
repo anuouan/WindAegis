@@ -1,22 +1,44 @@
 #include "MainWindow.h"
 
+#include "ConnectionDialog.h"
+#include "ConnectionStore.h"
+#include "TerminalTab.h"
+#include "session/TerminalSession.h"
+#include "terminal/TerminalEmulator.h"
+#include "terminal/TerminalView.h"
+
+#include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
 #include <QFont>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSpinBox>
+#include <QSplitter>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTextCursor>
 #include <QThread>
+#include <QTimer>
+#include <QToolBar>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -37,20 +59,15 @@
 #include "TelnetProtocol.h"
 #include "ThreadLocal.h"
 
-#include "SshWorker.h"
-
 namespace {
 
-QString stripAnsiEscapes(const QString &text) {
-	// CSI sequences, OSC sequences, character-set selection and 2-byte ESC codes.
-	static const QRegularExpression ansi(
-		QStringLiteral("\\x1B(?:\\[[0-9;?]*[ -/]*[@-~]|\\][^\\x07\\x1B]*(?:\\x07|\\x1B\\\\)|[()][0-9A-Za-z]|[=>])")
-	);
-	QString result = text;
-	result.remove(ansi);
-	result.remove(QChar('\r'));
-	return result;
-}
+const char kActNewConnection[] = "actNewConnection";
+const char kActNewLocalShell[] = "actNewLocalShell";
+const char kActQuit[] = "actQuit";
+const char kActTelnetInspector[] = "actTelnetInspector";
+const char kActCryptoUtilities[] = "actCryptoUtilities";
+const char kActWidgetsShowcase[] = "actWidgetsShowcase";
+const char kActAbout[] = "actAbout";
 
 QPlainTextEdit *createMonospaceOutput(QWidget *parent) {
 	QPlainTextEdit *edit = new QPlainTextEdit(parent);
@@ -81,168 +98,1022 @@ QString telnetStateName(TelnetOptionState state) {
 
 MainWindow::MainWindow(QWidget *parent)
 	: QMainWindow(parent) {
-	setWindowTitle(QStringLiteral("WindTerm Components Demo (Qt %1, libssh %2)")
-					   .arg(QString::fromLatin1(qVersion()), SshWorker::libsshVersion()));
-	resize(1024, 680);
+	setObjectName(QStringLiteral("mainWindow"));
+	setWindowTitle(QStringLiteral("WindTerm Terminal (Qt %1, libssh %2)")
+					   .arg(QString::fromLatin1(qVersion()), SshSession::libsshVersion()));
+	resize(1200, 780);
 
-	QTabWidget *tabs = new QTabWidget(this);
-	tabs->addTab(createShellTab(), QStringLiteral("Local Shell (ConPTY)"));
-	tabs->addTab(createTelnetTab(), QStringLiteral("Telnet Inspector"));
-	tabs->addTab(createSshTab(), QStringLiteral("SSH (libssh)"));
-	tabs->addTab(createCryptoUtilitiesTab(), QStringLiteral("Crypto & Utilities"));
-	tabs->addTab(createWidgetsTab(), QStringLiteral("Widgets"));
-	setCentralWidget(tabs);
+	m_store = new ConnectionStore(this);
+	connect(m_store, &ConnectionStore::changed, this, &MainWindow::onStoreChanged);
 
-	statusBar()->showMessage(QStringLiteral("WindTerm components: Pty/ConPty, Telnet, Utility, Widgets, libssh, Onigmo"));
+	createActions();
+	createMenus();
+	createToolBar();
+
+	m_splitter = new QSplitter(Qt::Horizontal, this);
+	m_splitter->setObjectName(QStringLiteral("mainSplitter"));
+	m_splitter->setChildrenCollapsible(false);
+	m_sidebar = createSidebar();
+	m_splitter->addWidget(m_sidebar);
+
+	m_stack = new QStackedWidget(m_splitter);
+	m_welcomePage = createWelcomePage();
+	m_stack->addWidget(m_welcomePage);
+
+	m_tabs = new QTabWidget(m_stack);
+	m_tabs->setObjectName(QStringLiteral("sessionTabs"));
+	m_tabs->setDocumentMode(true);
+	m_tabs->setMovable(true);
+	m_tabs->setTabsClosable(true);
+	connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::onTabChanged);
+	connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::onTabCloseRequested);
+	m_stack->addWidget(m_tabs);
+	m_stack->setCurrentWidget(m_welcomePage);
+
+	m_splitter->addWidget(m_stack);
+	m_splitter->setStretchFactor(0, 0);
+	m_splitter->setStretchFactor(1, 1);
+	m_splitter->setSizes({ 260, 940 });
+	setCentralWidget(m_splitter);
+
+	// Status bar.
+	statusBar()->setSizeGripEnabled(true);
+	m_statusLabel = new QLabel(tr("Ready"));
+	m_statusLabel->setMinimumWidth(140);
+	statusBar()->addWidget(m_statusLabel, 1);
+	m_endpointLabel = new QLabel;
+	m_endpointLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	statusBar()->addPermanentWidget(m_endpointLabel);
+	m_cursorLabel = new QLabel;
+	m_cursorLabel->setMinimumWidth(110);
+	statusBar()->addPermanentWidget(m_cursorLabel);
+	m_sizeLabel = new QLabel;
+	m_sizeLabel->setMinimumWidth(60);
+	statusBar()->addPermanentWidget(m_sizeLabel);
+
+	m_statusTimer = new QTimer(this);
+	m_statusTimer->setInterval(200);
+	connect(m_statusTimer, &QTimer::timeout, this, &MainWindow::updateStatus);
+	m_statusTimer->start();
+
+	// Connection profiles.
+	QString loadError;
+	const bool loaded = m_store->load(&loadError);
+	rebuildConnectionList();
+	if (!loaded && !loadError.isEmpty())
+		statusBar()->showMessage(loadError, 8000);
+
+	// Restore window layout.
+	{
+		QSettings settings;
+		const QByteArray geometry = settings.value(QStringLiteral("window/geometry")).toByteArray();
+		if (!geometry.isEmpty())
+			restoreGeometry(geometry);
+		const QByteArray state = settings.value(QStringLiteral("window/state")).toByteArray();
+		if (!state.isEmpty())
+			restoreState(state);
+		const QByteArray splitterState = settings.value(QStringLiteral("window/splitter")).toByteArray();
+		if (!splitterState.isEmpty())
+			m_splitter->restoreState(splitterState);
+		const bool sidebarVisible = settings.value(QStringLiteral("window/sidebarVisible"), true).toBool();
+		m_sidebar->setVisible(sidebarVisible);
+	}
+
+	updateStatus();
+	updateActions();
 }
 
 MainWindow::~MainWindow() {
-	stopConPty();
-
-	if (m_sshWorker) {
-		m_sshWorker->cancel();
-	}
-	if (m_sshThread) {
-		m_sshThread->quit();
-		m_sshThread->wait(6000);
-		m_sshThread = nullptr;
-		m_sshWorker = nullptr;
-	}
+	shutdownSessions();
 }
 
 // ---------------------------------------------------------------------------
-// Local Shell (ConPTY)
+// App shell
 // ---------------------------------------------------------------------------
 
-QWidget *MainWindow::createShellTab() {
-	QWidget *tab = new QWidget;
-	QVBoxLayout *layout = new QVBoxLayout(tab);
+QWidget *MainWindow::createSidebar() {
+	QWidget *panel = new QWidget(this);
+	panel->setObjectName(QStringLiteral("connectionSidebar"));
+	panel->setMinimumWidth(190);
 
-	QHBoxLayout *toolbar = new QHBoxLayout;
-	m_ptyStartButton = new QPushButton(QStringLiteral("Start cmd.exe"), tab);
-	m_ptyStopButton = new QPushButton(QStringLiteral("Stop"), tab);
-	m_ptyStopButton->setEnabled(false);
-	m_ptyStatus = new QLabel(QStringLiteral("Stopped"), tab);
-	toolbar->addWidget(m_ptyStartButton);
-	toolbar->addWidget(m_ptyStopButton);
-	toolbar->addWidget(m_ptyStatus, 1);
-	layout->addLayout(toolbar);
+	QVBoxLayout *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(6, 6, 6, 6);
+	layout->setSpacing(6);
 
-	m_ptyOutput = createMonospaceOutput(tab);
-	layout->addWidget(m_ptyOutput, 1);
+	QLabel *heading = new QLabel(tr("Connections"), panel);
+	QFont headingFont = heading->font();
+	headingFont.setBold(true);
+	heading->setFont(headingFont);
+	layout->addWidget(heading);
 
-	QHBoxLayout *inputRow = new QHBoxLayout;
-	m_ptyInput = new QLineEdit(tab);
-	m_ptyInput->setPlaceholderText(QStringLiteral("Type a command and press Enter (e.g. ver, dir, echo hello)"));
-	m_ptyInput->setEnabled(false);
-	QPushButton *sendButton = new QPushButton(QStringLiteral("Send"), tab);
-	inputRow->addWidget(new QLabel(QStringLiteral("Input:"), tab));
-	inputRow->addWidget(m_ptyInput, 1);
-	inputRow->addWidget(sendButton);
-	layout->addLayout(inputRow);
+	m_connectionList = new QListWidget(panel);
+	m_connectionList->setObjectName(QStringLiteral("connectionList"));
+	m_connectionList->setSelectionMode(QAbstractItemView::SingleSelection);
+	m_connectionList->setContextMenuPolicy(Qt::CustomContextMenu);
+	m_connectionList->setAlternatingRowColors(false);
+	m_connectionList->setWordWrap(false);
+	layout->addWidget(m_connectionList, 1);
 
-	connect(m_ptyStartButton, &QPushButton::clicked, this, &MainWindow::startConPty);
-	connect(m_ptyStopButton, &QPushButton::clicked, this, &MainWindow::stopConPty);
-	connect(m_ptyInput, &QLineEdit::returnPressed, this, &MainWindow::sendConPtyInput);
-	connect(sendButton, &QPushButton::clicked, this, &MainWindow::sendConPtyInput);
+	connect(m_connectionList, &QListWidget::itemSelectionChanged, this, &MainWindow::onConnectionSelectionChanged);
+	connect(m_connectionList, &QListWidget::itemActivated, this, &MainWindow::onConnectionActivated);
+	connect(m_connectionList, &QListWidget::customContextMenuRequested, this, &MainWindow::showConnectionContextMenu);
+
+	QGridLayout *buttons = new QGridLayout;
+	buttons->setSpacing(6);
+	QPushButton *connectButton = new QPushButton(tr("Connect"), panel);
+	connectButton->setToolTip(tr("Connect to the selected profile (or double-click it)"));
+	QPushButton *newButton = new QPushButton(tr("New…"), panel);
+	newButton->setToolTip(tr("Create a new connection profile"));
+	QPushButton *editButton = new QPushButton(tr("Edit…"), panel);
+	QPushButton *deleteButton = new QPushButton(tr("Delete"), panel);
+	buttons->addWidget(connectButton, 0, 0, 1, 2);
+	buttons->addWidget(newButton, 1, 0);
+	buttons->addWidget(editButton, 1, 1);
+	buttons->addWidget(deleteButton, 2, 0, 1, 2);
+	layout->addLayout(buttons);
+
+	connect(connectButton, &QPushButton::clicked, this, &MainWindow::onConnectSelected);
+	connect(newButton, &QPushButton::clicked, this, &MainWindow::onNewConnection);
+	connect(editButton, &QPushButton::clicked, this, &MainWindow::onEditConnection);
+	connect(deleteButton, &QPushButton::clicked, this, &MainWindow::onDeleteConnection);
+
+	return panel;
+}
+
+QWidget *MainWindow::createWelcomePage() {
+	QWidget *page = new QWidget(this);
+	page->setObjectName(QStringLiteral("welcomePage"));
+	QVBoxLayout *outer = new QVBoxLayout(page);
+	outer->addStretch(1);
+
+	QLabel *title = new QLabel(tr("WindTerm Terminal"), page);
+	QFont titleFont = title->font();
+	titleFont.setPointSize(qMax(20, titleFont.pointSize() + 10));
+	titleFont.setBold(true);
+	title->setFont(titleFont);
+	title->setAlignment(Qt::AlignCenter);
+	outer->addWidget(title);
+
+	QLabel *subtitle = new QLabel(tr("Connect to a local shell, an SSH host, a Telnet service or a raw TCP endpoint."), page);
+	subtitle->setAlignment(Qt::AlignCenter);
+	subtitle->setStyleSheet(QStringLiteral("color: palette(mid);"));
+	outer->addWidget(subtitle);
+	outer->addSpacing(18);
+
+	QHBoxLayout *buttons = new QHBoxLayout;
+	buttons->setSpacing(12);
+	buttons->addStretch(1);
+	QPushButton *newButton = new QPushButton(tr("New Connection…"), page);
+	newButton->setDefault(true);
+	QPushButton *localButton = new QPushButton(tr("Start Local Shell"), page);
+	buttons->addWidget(newButton);
+	buttons->addWidget(localButton);
+	buttons->addStretch(1);
+	outer->addLayout(buttons);
+	outer->addSpacing(14);
+
+	QLabel *hint = new QLabel(
+		tr("Double-click a saved connection in the sidebar to open it.\n"
+		   "Passwords and passphrases are kept in memory for the session and are never written to disk."),
+		page);
+	hint->setAlignment(Qt::AlignCenter);
+	hint->setWordWrap(true);
+	hint->setStyleSheet(QStringLiteral("color: palette(mid);"));
+	outer->addWidget(hint);
+	outer->addStretch(2);
+
+	connect(newButton, &QPushButton::clicked, this, &MainWindow::onNewConnection);
+	connect(localButton, &QPushButton::clicked, this, &MainWindow::startConPty);
+	return page;
+}
+
+void MainWindow::createActions() {
+	// --- File ---
+	QAction *newConnection = new QAction(tr("New Connection…"), this);
+	newConnection->setObjectName(QLatin1String(kActNewConnection));
+	newConnection->setShortcut(QKeySequence(QStringLiteral("Ctrl+N")));
+	connect(newConnection, &QAction::triggered, this, &MainWindow::onNewConnection);
+
+	QAction *newLocal = new QAction(tr("New Local Shell"), this);
+	newLocal->setObjectName(QLatin1String(kActNewLocalShell));
+	newLocal->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+T")));
+	connect(newLocal, &QAction::triggered, this, &MainWindow::startConPty);
+
+	QAction *quit = new QAction(tr("Quit"), this);
+	quit->setObjectName(QLatin1String(kActQuit));
+	quit->setShortcut(QKeySequence(QStringLiteral("Ctrl+Q")));
+	quit->setMenuRole(QAction::QuitRole);
+	connect(quit, &QAction::triggered, this, &QWidget::close);
+
+	// --- Connection list ---
+	m_actConnectSelected = new QAction(tr("Connect"), this);
+	connect(m_actConnectSelected, &QAction::triggered, this, &MainWindow::onConnectSelected);
+	m_actEditConnection = new QAction(tr("Edit…"), this);
+	connect(m_actEditConnection, &QAction::triggered, this, &MainWindow::onEditConnection);
+	m_actDeleteConnection = new QAction(tr("Delete"), this);
+	connect(m_actDeleteConnection, &QAction::triggered, this, &MainWindow::onDeleteConnection);
+
+	// --- Edit ---
+	m_actCopy = new QAction(tr("Copy"), this);
+	m_actCopy->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+C")));
+	connect(m_actCopy, &QAction::triggered, this, &MainWindow::onCopy);
+
+	m_actPaste = new QAction(tr("Paste"), this);
+	m_actPaste->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+V")));
+	connect(m_actPaste, &QAction::triggered, this, &MainWindow::onPaste);
+
+	m_actSelectAll = new QAction(tr("Select All"), this);
+	m_actSelectAll->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")));
+	connect(m_actSelectAll, &QAction::triggered, this, &MainWindow::onSelectAll);
+
+	m_actClearScrollback = new QAction(tr("Clear Scrollback"), this);
+	connect(m_actClearScrollback, &QAction::triggered, this, &MainWindow::onClearScrollback);
+
+	m_actResetTerminal = new QAction(tr("Reset Terminal"), this);
+	connect(m_actResetTerminal, &QAction::triggered, this, &MainWindow::onResetTerminal);
+
+	// --- View ---
+	m_actZoomIn = new QAction(tr("Zoom In"), this);
+	m_actZoomIn->setShortcut(QKeySequence(Qt::CTRL + Qt::Key_Equal));
+	connect(m_actZoomIn, &QAction::triggered, this, &MainWindow::onZoomIn);
+
+	m_actZoomOut = new QAction(tr("Zoom Out"), this);
+	m_actZoomOut->setShortcut(QKeySequence(Qt::CTRL + Qt::Key_Minus));
+	connect(m_actZoomOut, &QAction::triggered, this, &MainWindow::onZoomOut);
+
+	m_actZoomReset = new QAction(tr("Reset Zoom"), this);
+	m_actZoomReset->setShortcut(QKeySequence(Qt::CTRL + Qt::Key_0));
+	connect(m_actZoomReset, &QAction::triggered, this, &MainWindow::onZoomReset);
+
+	m_actToggleSidebar = new QAction(tr("Show Sidebar"), this);
+	m_actToggleSidebar->setCheckable(true);
+	m_actToggleSidebar->setChecked(true);
+	m_actToggleSidebar->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+B")));
+	connect(m_actToggleSidebar, &QAction::triggered, this, &MainWindow::onToggleSidebar);
+
+	// --- Session ---
+	m_actReconnect = new QAction(tr("Reconnect"), this);
+	m_actReconnect->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+R")));
+	connect(m_actReconnect, &QAction::triggered, this, &MainWindow::onReconnect);
+
+	m_actDisconnect = new QAction(tr("Disconnect"), this);
+	connect(m_actDisconnect, &QAction::triggered, this, &MainWindow::onDisconnect);
+
+	m_actCloseTab = new QAction(tr("Close Tab"), this);
+	m_actCloseTab->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+W")));
+	connect(m_actCloseTab, &QAction::triggered, this, &MainWindow::onCloseTab);
+
+	// --- Tools ---
+	QAction *telnetInspector = new QAction(tr("Telnet Inspector"), this);
+	telnetInspector->setObjectName(QLatin1String(kActTelnetInspector));
+	connect(telnetInspector, &QAction::triggered, this, &MainWindow::onShowTelnetInspector);
+
+	QAction *cryptoUtilities = new QAction(tr("Crypto && Utilities"), this);
+	cryptoUtilities->setObjectName(QLatin1String(kActCryptoUtilities));
+	connect(cryptoUtilities, &QAction::triggered, this, &MainWindow::onShowCryptoUtilities);
+
+	QAction *widgetsShowcase = new QAction(tr("Widgets Showcase"), this);
+	widgetsShowcase->setObjectName(QLatin1String(kActWidgetsShowcase));
+	connect(widgetsShowcase, &QAction::triggered, this, &MainWindow::onShowWidgets);
+
+	// --- Help ---
+	QAction *about = new QAction(tr("About"), this);
+	about->setObjectName(QLatin1String(kActAbout));
+	about->setMenuRole(QAction::AboutRole);
+	connect(about, &QAction::triggered, this, &MainWindow::onAbout);
+}
+
+void MainWindow::createMenus() {
+	auto action = [this](const char *name) { return findChild<QAction *>(QLatin1String(name)); };
+
+	QMenu *fileMenu = menuBar()->addMenu(tr("&File"));
+	fileMenu->addAction(action(kActNewConnection));
+	fileMenu->addAction(action(kActNewLocalShell));
+	fileMenu->addSeparator();
+	fileMenu->addAction(m_actCloseTab);
+	fileMenu->addSeparator();
+	fileMenu->addAction(action(kActQuit));
+
+	QMenu *editMenu = menuBar()->addMenu(tr("&Edit"));
+	editMenu->addAction(m_actCopy);
+	editMenu->addAction(m_actPaste);
+	editMenu->addAction(m_actSelectAll);
+	editMenu->addSeparator();
+	editMenu->addAction(m_actClearScrollback);
+	editMenu->addAction(m_actResetTerminal);
+
+	QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
+	viewMenu->addAction(m_actZoomIn);
+	viewMenu->addAction(m_actZoomOut);
+	viewMenu->addAction(m_actZoomReset);
+	viewMenu->addSeparator();
+	viewMenu->addAction(m_actToggleSidebar);
+
+	QMenu *sessionMenu = menuBar()->addMenu(tr("&Session"));
+	sessionMenu->addAction(m_actReconnect);
+	sessionMenu->addAction(m_actDisconnect);
+	sessionMenu->addSeparator();
+	sessionMenu->addAction(m_actCloseTab);
+
+	QMenu *toolsMenu = menuBar()->addMenu(tr("&Tools"));
+	toolsMenu->addAction(action(kActTelnetInspector));
+	toolsMenu->addAction(action(kActCryptoUtilities));
+	toolsMenu->addAction(action(kActWidgetsShowcase));
+
+	QMenu *helpMenu = menuBar()->addMenu(tr("&Help"));
+	helpMenu->addAction(action(kActAbout));
+}
+
+void MainWindow::createToolBar() {
+	auto action = [this](const char *name) { return findChild<QAction *>(QLatin1String(name)); };
+
+	QToolBar *toolbar = addToolBar(tr("Main"));
+	toolbar->setObjectName(QStringLiteral("mainToolBar"));
+	toolbar->setMovable(false);
+	toolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	toolbar->addAction(action(kActNewConnection));
+	toolbar->addAction(action(kActNewLocalShell));
+	toolbar->addSeparator();
+	toolbar->addAction(m_actReconnect);
+	toolbar->addAction(m_actDisconnect);
+	toolbar->addAction(m_actCloseTab);
+	toolbar->addSeparator();
+	toolbar->addAction(m_actCopy);
+	toolbar->addAction(m_actPaste);
+	toolbar->addSeparator();
+	toolbar->addAction(m_actZoomIn);
+	toolbar->addAction(m_actZoomOut);
+	toolbar->addAction(m_actZoomReset);
+}
+
+void MainWindow::rebuildConnectionList(const QString &selectId) {
+	if (!m_connectionList)
+		return;
+
+	m_connectionList->blockSignals(true);
+	m_connectionList->clear();
+	for (const ConnectionProfile &profile : m_store->profiles()) {
+		const QString label = QStringLiteral("%1\n%2 · %3")
+								  .arg(profile.name,
+									   ConnectionProfile::protocolDisplayName(profile.protocol),
+									   profile.endpointText());
+		QListWidgetItem *item = new QListWidgetItem(label, m_connectionList);
+		item->setData(Qt::UserRole, profile.id);
+		item->setToolTip(profile.summary());
+	}
+	if (!selectId.isEmpty()) {
+		for (int i = 0; i < m_connectionList->count(); ++i) {
+			if (m_connectionList->item(i)->data(Qt::UserRole).toString() == selectId) {
+				m_connectionList->setCurrentRow(i);
+				break;
+			}
+		}
+	}
+	m_connectionList->blockSignals(false);
+	onConnectionSelectionChanged();
+}
+
+QString MainWindow::selectedProfileId() const {
+	if (!m_connectionList)
+		return QString();
+	const QListWidgetItem *item = m_connectionList->currentItem();
+	return item ? item->data(Qt::UserRole).toString() : QString();
+}
+
+void MainWindow::selectProfile(const QString &id) {
+	if (!m_connectionList || id.isEmpty())
+		return;
+	for (int i = 0; i < m_connectionList->count(); ++i) {
+		if (m_connectionList->item(i)->data(Qt::UserRole).toString() == id) {
+			m_connectionList->setCurrentRow(i);
+			break;
+		}
+	}
+}
+
+void MainWindow::updateStatus() {
+	if (!m_statusLabel)
+		return;
+
+	TerminalTab *tab = currentTerminalTab();
+	if (!tab) {
+		m_statusLabel->setText(tr("Ready"));
+		m_endpointLabel->clear();
+		m_cursorLabel->clear();
+		m_sizeLabel->clear();
+		return;
+	}
+
+	m_statusLabel->setText(tab->stateDetail());
+	m_endpointLabel->setText(tab->endpoint());
+	TerminalView *view = tab->view();
+	const QPoint cursor = view->cursorPosition();
+	m_cursorLabel->setText(tr("Ln %1, Col %2").arg(cursor.y() + 1).arg(cursor.x() + 1));
+	m_sizeLabel->setText(QStringLiteral("%1x%2").arg(view->emulator()->columns()).arg(view->emulator()->rows()));
+}
+
+void MainWindow::updateActions() {
+	TerminalTab *tab = currentTerminalTab();
+	const bool hasTab = tab != nullptr;
+	const bool active = hasTab && tab->isActiveSession();
+	const bool connected = hasTab && tab->state() == TerminalSession::Connected;
+
+	if (m_actReconnect)
+		m_actReconnect->setEnabled(hasTab && !active && tab->hasCredentials());
+	if (m_actDisconnect)
+		m_actDisconnect->setEnabled(active);
+	if (m_actCloseTab)
+		m_actCloseTab->setEnabled(m_tabs && m_tabs->count() > 0 && m_stack && m_stack->currentWidget() == m_tabs);
+	if (m_actCopy)
+		m_actCopy->setEnabled(hasTab && tab->view()->hasSelection());
+	if (m_actPaste)
+		m_actPaste->setEnabled(hasTab);
+	if (m_actSelectAll)
+		m_actSelectAll->setEnabled(hasTab);
+	if (m_actZoomIn)
+		m_actZoomIn->setEnabled(hasTab);
+	if (m_actZoomOut)
+		m_actZoomOut->setEnabled(hasTab);
+	if (m_actZoomReset)
+		m_actZoomReset->setEnabled(hasTab);
+	if (m_actClearScrollback)
+		m_actClearScrollback->setEnabled(hasTab);
+	if (m_actResetTerminal)
+		m_actResetTerminal->setEnabled(hasTab);
+	if (m_actToggleSidebar)
+		m_actToggleSidebar->setChecked(m_sidebar && m_sidebar->isVisible());
+
+	if (m_actConnectSelected)
+		m_actConnectSelected->setEnabled(!selectedProfileId().isEmpty());
+	if (m_actEditConnection)
+		m_actEditConnection->setEnabled(!selectedProfileId().isEmpty());
+	if (m_actDeleteConnection)
+		m_actDeleteConnection->setEnabled(!selectedProfileId().isEmpty());
+	Q_UNUSED(connected);
+}
+
+// ---------------------------------------------------------------------------
+// Connection profiles
+// ---------------------------------------------------------------------------
+
+void MainWindow::onConnectionSelectionChanged() {
+	updateActions();
+}
+
+void MainWindow::onConnectionActivated() {
+	const QString id = selectedProfileId();
+	if (!id.isEmpty())
+		promptAndConnect(id);
+}
+
+void MainWindow::onStoreChanged() {
+	const QString keep = selectedProfileId();
+	rebuildConnectionList(keep);
+}
+
+void MainWindow::onConnectSelected() {
+	const QString id = selectedProfileId();
+	if (!id.isEmpty())
+		promptAndConnect(id);
+}
+
+void MainWindow::showConnectionContextMenu(const QPoint &pos) {
+	QListWidgetItem *item = m_connectionList->itemAt(pos);
+	if (!item)
+		return;
+	m_connectionList->setCurrentItem(item);
+
+	QMenu menu(this);
+	QAction *connectAction = menu.addAction(tr("Connect"));
+	menu.addSeparator();
+	QAction *editAction = menu.addAction(tr("Edit…"));
+	QAction *deleteAction = menu.addAction(tr("Delete"));
+	QAction *chosen = menu.exec(m_connectionList->viewport()->mapToGlobal(pos));
+	if (chosen == connectAction)
+		onConnectSelected();
+	else if (chosen == editAction)
+		onEditConnection();
+	else if (chosen == deleteAction)
+		onDeleteConnection();
+}
+
+void MainWindow::onNewConnection() {
+	ConnectionDialog dialog(this);
+	dialog.setProfile(ConnectionProfile(), true);
+	if (dialog.exec() != QDialog::Accepted)
+		return;
+
+	const int index = m_store->add(dialog.profile());
+	QString saveError;
+	if (!m_store->save(&saveError) && !saveError.isEmpty())
+		statusBar()->showMessage(saveError, 8000);
+
+	const ConnectionProfile stored = m_store->profiles().value(index);
+	rebuildConnectionList(stored.id);
+	selectProfile(stored.id);
+
+	if (!dialog.connectAfterSave())
+		return;
+
+	const ConnectionCredentials credentials = dialog.credentials();
+	if (stored.protocol == ConnectionProtocol::Ssh && stored.sshAuth == SshAuth::Password && credentials.password.isEmpty()) {
+		// No password was typed in the dialog; ask for it before connecting.
+		promptAndConnect(stored.id);
+	} else {
+		connectProfile(stored, credentials);
+	}
+}
+
+void MainWindow::onEditConnection() {
+	const QString id = selectedProfileId();
+	if (id.isEmpty())
+		return;
+	const ConnectionProfile existing = m_store->profile(id);
+	if (existing.id.isEmpty())
+		return;
+
+	ConnectionDialog dialog(this);
+	dialog.setProfile(existing, false);
+	if (dialog.exec() != QDialog::Accepted)
+		return;
+
+	ConnectionProfile updated = dialog.profile();
+	updated.id = existing.id;
+	if (!m_store->update(updated))
+		return;
+	QString saveError;
+	if (!m_store->save(&saveError) && !saveError.isEmpty())
+		statusBar()->showMessage(saveError, 8000);
+
+	rebuildConnectionList(updated.id);
+	selectProfile(updated.id);
+
+	if (!dialog.connectAfterSave())
+		return;
+
+	const ConnectionCredentials credentials = dialog.credentials();
+	if (updated.protocol == ConnectionProtocol::Ssh && updated.sshAuth == SshAuth::Password && credentials.password.isEmpty())
+		promptAndConnect(updated.id);
+	else
+		connectProfile(updated, credentials);
+}
+
+void MainWindow::onDeleteConnection() {
+	const QString id = selectedProfileId();
+	if (id.isEmpty())
+		return;
+	const ConnectionProfile profile = m_store->profile(id);
+	if (profile.id.isEmpty())
+		return;
+
+	const QMessageBox::StandardButton answer = QMessageBox::question(
+		this, tr("Delete Connection"),
+		tr("Delete the connection \"%1\"?\nOpen terminal tabs are not affected.").arg(profile.name),
+		QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+	if (answer != QMessageBox::Yes)
+		return;
+
+	m_store->remove(id);
+	QString saveError;
+	if (!m_store->save(&saveError) && !saveError.isEmpty())
+		statusBar()->showMessage(saveError, 8000);
+	if (m_connectionList && m_connectionList->count() > 0)
+		m_connectionList->setCurrentRow(0);
+	updateActions();
+}
+
+void MainWindow::promptAndConnect(const QString &profileId) {
+	ConnectionProfile profile = m_store->profile(profileId);
+	if (profile.id.isEmpty())
+		return;
+
+	ConnectionCredentials credentials;
+	if (profile.protocol == ConnectionProtocol::Ssh) {
+		if (profile.username.trimmed().isEmpty()) {
+			bool ok = false;
+			const QString user = QInputDialog::getText(
+				this, tr("SSH Username"),
+				tr("Username for %1:%2:").arg(profile.host).arg(profile.port),
+				QLineEdit::Normal, QString(), &ok).trimmed();
+			if (!ok || user.isEmpty())
+				return;
+			profile.username = user;
+		}
+		if (profile.sshAuth == SshAuth::Password) {
+			bool ok = false;
+			credentials.password = QInputDialog::getText(
+				this, tr("SSH Password"),
+				tr("Password for %1@%2:%3:").arg(profile.username, profile.host).arg(profile.port),
+				QLineEdit::Password, QString(), &ok);
+			if (!ok)
+				return;
+		} else {
+			bool ok = false;
+			credentials.passphrase = QInputDialog::getText(
+				this, tr("Private Key Passphrase"),
+				tr("Passphrase for %1@%2:%3 (leave empty if the key is not encrypted):")
+					.arg(profile.username, profile.host).arg(profile.port),
+				QLineEdit::Password, QString(), &ok);
+			if (!ok)
+				return;
+		}
+	}
+
+	connectProfile(profile, credentials);
+}
+
+// ---------------------------------------------------------------------------
+// Sessions and tabs
+// ---------------------------------------------------------------------------
+
+TerminalTab *MainWindow::currentTerminalTab() const {
+	if (!m_tabs || !m_stack || m_stack->currentWidget() != m_tabs)
+		return nullptr;
+	return qobject_cast<TerminalTab *>(m_tabs->currentWidget());
+}
+
+TerminalTab *MainWindow::connectProfile(const ConnectionProfile &profile,
+										const ConnectionCredentials &credentials,
+										SshSession::Options::HostKeyPolicy policy) {
+	TerminalTab *tab = new TerminalTab(profile);
+	const int index = m_tabs->addTab(tab, profile.name);
+	m_tabs->setTabToolTip(index, profile.summary());
+
+	auto refreshToolTip = [this, tab]() {
+		const int i = m_tabs->indexOf(tab);
+		if (i < 0)
+			return;
+		QString tip = tab->profile().summary();
+		const QString detail = tab->stateDetail();
+		if (!detail.isEmpty())
+			tip += QStringLiteral("\n") + detail;
+		m_tabs->setTabToolTip(i, tip);
+	};
+
+	connect(tab, &TerminalTab::titleChanged, this, [this, tab](const QString &title) {
+		const int i = m_tabs->indexOf(tab);
+		if (i >= 0)
+			m_tabs->setTabText(i, title);
+	});
+
+	connect(tab, &TerminalTab::stateChanged, this,
+			[this, tab, refreshToolTip](TerminalSession::State, const QString &detail) {
+				refreshToolTip();
+				if (tab == currentTerminalTab()) {
+					if (!detail.isEmpty())
+						statusBar()->showMessage(detail, 5000);
+					updateStatus();
+				}
+				updateActions();
+			});
+
+	connect(tab, &TerminalTab::statusMessage, this, [this](const QString &message) {
+		if (!message.isEmpty())
+			statusBar()->showMessage(message, 5000);
+	});
+
+	connect(tab, &TerminalTab::hostKeyPrompt, this,
+			[this, tab](int status, const QString &fingerprint, const QString &keyType,
+						const QString &host, quint16 port, bool canRemember) {
+				handleHostKeyPrompt(tab, status, fingerprint, keyType, host, port, canRemember);
+			});
+
+	connect(tab, &TerminalTab::sessionFinished, this, [this, tab, refreshToolTip]() {
+		refreshToolTip();
+		if (tab == currentTerminalTab())
+			updateStatus();
+		updateActions();
+	});
+
+	connect(tab, &TerminalTab::bell, this, [this, tab]() {
+		if (tab == currentTerminalTab())
+			statusBar()->showMessage(tr("Bell"), 1000);
+	});
+
+	m_stack->setCurrentWidget(m_tabs);
+	m_tabs->setCurrentIndex(index);
+
+	tab->startSession(credentials, policy);
+
+	updateStatus();
+	updateActions();
 	return tab;
 }
 
+void MainWindow::handleHostKeyPrompt(TerminalTab *tab, int status, const QString &fingerprint,
+									 const QString &keyType, const QString &host, quint16 port,
+									 bool canRemember) {
+	if (!tab)
+		return;
+	if (!qobject_cast<SshSession *>(tab->session()))
+		return;
+
+	const QString target = QStringLiteral("%1:%2").arg(host).arg(port);
+	const QString keyLabel = keyType.isEmpty() ? tr("Server") : keyType;
+	bool accept = false;
+	bool remember = false;
+
+	if (status == 0) {
+		QMessageBox box(this);
+		box.setIcon(QMessageBox::Question);
+		box.setWindowTitle(tr("Unknown Host Key"));
+		box.setText(tr("The authenticity of host '%1' can't be established.").arg(target));
+		box.setInformativeText(tr("%1 key fingerprint is:\n%2").arg(keyLabel, fingerprint));
+		QPushButton *rememberButton = nullptr;
+		if (canRemember)
+			rememberButton = box.addButton(tr("Accept && Remember"), QMessageBox::AcceptRole);
+		QPushButton *onceButton = box.addButton(tr("Accept Once"), QMessageBox::YesRole);
+		QPushButton *rejectButton = box.addButton(tr("Reject"), QMessageBox::RejectRole);
+		box.setDefaultButton(rejectButton);
+		box.setEscapeButton(rejectButton);
+		box.exec();
+		const QAbstractButton *clicked = box.clickedButton();
+		accept = (clicked != nullptr && (clicked == rememberButton || clicked == onceButton));
+		remember = (clicked != nullptr && clicked == rememberButton);
+	} else if (status == 1) {
+		QMessageBox box(this);
+		box.setIcon(QMessageBox::Critical);
+		box.setWindowTitle(tr("Host Key Changed"));
+		box.setText(tr("WARNING: The host key for '%1' has changed!").arg(target));
+		box.setInformativeText(
+			tr("Someone could be eavesdropping on you right now (man-in-the-middle attack).\n"
+			   "The %1 key fingerprint is:\n%2\n\n"
+			   "Choose \"Connect Anyway\" only if you know the host was reinstalled or its key rotated.")
+				.arg(keyLabel, fingerprint));
+		QPushButton *anywayButton = box.addButton(tr("Connect Anyway"), QMessageBox::DestructiveRole);
+		QPushButton *cancelButton = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+		box.setDefaultButton(cancelButton);
+		box.setEscapeButton(cancelButton);
+		box.exec();
+		accept = (box.clickedButton() == anywayButton);
+		Q_UNUSED(anywayButton);
+	} else {
+		QMessageBox box(this);
+		box.setIcon(QMessageBox::Warning);
+		box.setWindowTitle(tr("Host Key Verification Failed"));
+		box.setText(tr("The host key for '%1' could not be verified.").arg(target));
+		box.setInformativeText(tr("%1 key fingerprint is:\n%2").arg(keyLabel, fingerprint));
+		QPushButton *anywayButton = box.addButton(tr("Connect Anyway"), QMessageBox::AcceptRole);
+		QPushButton *cancelButton = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+		box.setDefaultButton(cancelButton);
+		box.setEscapeButton(cancelButton);
+		box.exec();
+		accept = (box.clickedButton() == anywayButton);
+		Q_UNUSED(anywayButton);
+	}
+
+	SshSession *session = qobject_cast<SshSession *>(tab->session());
+	if (!session)
+		return; // The tab was closed while the dialog was open.
+	session->answerHostKey(accept, remember);
+}
+
+void MainWindow::shutdownSessions() {
+	if (!m_tabs)
+		return;
+
+	QList<QPointer<TerminalTab>> tabs;
+	for (int i = 0; i < m_tabs->count(); ++i) {
+		if (TerminalTab *tab = qobject_cast<TerminalTab *>(m_tabs->widget(i)))
+			tabs.append(tab);
+	}
+
+	bool anyActive = false;
+	for (const QPointer<TerminalTab> &tab : tabs) {
+		if (tab && tab->isActiveSession()) {
+			anyActive = true;
+			tab->stopSession();
+		}
+	}
+	if (!anyActive)
+		return;
+
+	QElapsedTimer timer;
+	timer.start();
+	while (timer.elapsed() < 8000) {
+		bool stillActive = false;
+		for (const QPointer<TerminalTab> &tab : tabs) {
+			if (tab && tab->isActiveSession()) {
+				stillActive = true;
+				break;
+			}
+		}
+		if (!stillActive)
+			break;
+		QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+		QThread::msleep(10);
+	}
+}
+
+void MainWindow::onTabChanged(int index) {
+	Q_UNUSED(index);
+	if (m_tabs && m_tabs->count() > 0 && m_stack->currentWidget() != m_tabs)
+		m_stack->setCurrentWidget(m_tabs);
+	updateStatus();
+	updateActions();
+}
+
+void MainWindow::onTabCloseRequested(int index) {
+	if (!m_tabs || index < 0 || index >= m_tabs->count())
+		return;
+	QWidget *page = m_tabs->widget(index);
+	if (!page)
+		return;
+
+	if (TerminalTab *tab = qobject_cast<TerminalTab *>(page)) {
+		tab->stopSession();
+		m_tabs->removeTab(index);
+		tab->deleteLater();
+	} else {
+		forgetDiagnosticsTab(page);
+		m_tabs->removeTab(index);
+		page->deleteLater();
+	}
+
+	if (m_tabs->count() == 0)
+		m_stack->setCurrentWidget(m_welcomePage);
+	updateStatus();
+	updateActions();
+}
+
+void MainWindow::onReconnect() {
+	TerminalTab *tab = currentTerminalTab();
+	if (!tab || tab->isActiveSession() || !tab->hasCredentials())
+		return;
+	tab->restartSession();
+	updateStatus();
+	updateActions();
+}
+
+void MainWindow::onDisconnect() {
+	TerminalTab *tab = currentTerminalTab();
+	if (tab && tab->isActiveSession())
+		tab->stopSession();
+}
+
+void MainWindow::onCloseTab() {
+	if (m_tabs)
+		onTabCloseRequested(m_tabs->currentIndex());
+}
+
+void MainWindow::onCopy() {
+	if (TerminalTab *tab = currentTerminalTab())
+		tab->view()->copySelection();
+}
+
+void MainWindow::onPaste() {
+	if (TerminalTab *tab = currentTerminalTab())
+		tab->view()->pasteClipboard();
+}
+
+void MainWindow::onSelectAll() {
+	if (TerminalTab *tab = currentTerminalTab())
+		tab->view()->selectAll();
+}
+
+void MainWindow::onZoomIn() {
+	if (TerminalTab *tab = currentTerminalTab())
+		tab->view()->zoomIn();
+	updateStatus();
+}
+
+void MainWindow::onZoomOut() {
+	if (TerminalTab *tab = currentTerminalTab())
+		tab->view()->zoomOut();
+	updateStatus();
+}
+
+void MainWindow::onZoomReset() {
+	if (TerminalTab *tab = currentTerminalTab())
+		tab->view()->resetZoom();
+	updateStatus();
+}
+
+void MainWindow::onClearScrollback() {
+	if (TerminalTab *tab = currentTerminalTab())
+		tab->view()->clearScrollback();
+}
+
+void MainWindow::onResetTerminal() {
+	if (TerminalTab *tab = currentTerminalTab())
+		tab->view()->resetTerminal();
+}
+
+void MainWindow::onToggleSidebar() {
+	if (!m_sidebar)
+		return;
+	const bool show = !m_sidebar->isVisible();
+	m_sidebar->setVisible(show);
+	if (show) {
+		const QList<int> sizes = m_splitter->sizes();
+		if (sizes.size() == 2 && sizes.at(0) < 100)
+			m_splitter->setSizes({ 260, qMax(400, sizes.at(1) - 260) });
+	} else if (TerminalTab *tab = currentTerminalTab()) {
+		tab->view()->focusTerminal();
+	}
+	updateActions();
+}
+
 void MainWindow::startConPty() {
-	if (!ConPty::isAvailable()) {
-		m_ptyStatus->setText(QStringLiteral("ConPTY is not available on this Windows version"));
-		return;
-	}
-
-	if (m_conpty) {
-		stopConPty();
-	}
-
-	m_conpty = new ConPty(this);
-	connect(m_conpty, &Pty::readyRead, this, &MainWindow::onPtyReadyRead);
-	connect(m_conpty, &Pty::errorOccurred, this, &MainWindow::onPtyError);
-
-	if (!m_conpty->createProcess(QStringLiteral("cmd.exe"), QStringLiteral("/k chcp 65001>nul"),
-								 QString(), QStringList(), 24, 80)) {
-		const QString error = m_conpty->errorString();
-		delete m_conpty;
-		m_conpty = nullptr;
-		m_ptyStatus->setText(QStringLiteral("Failed to start: %1").arg(error));
-		return;
-	}
-
-	m_ptyStatus->setText(QStringLiteral("Running (ConPTY 24x80)"));
-	m_ptyStartButton->setEnabled(false);
-	m_ptyStopButton->setEnabled(true);
-	m_ptyInput->setEnabled(true);
-	m_ptyInput->setFocus();
+	ConnectionProfile profile;
+	profile.id = QStringLiteral("adhoc-local-shell");
+	profile.name = tr("Local Shell");
+	profile.protocol = ConnectionProtocol::Local;
+	profile.localCommand = QStringLiteral("cmd.exe");
+	profile.localArguments = QStringLiteral("/k chcp 65001>nul");
+	connectProfile(profile, ConnectionCredentials());
 }
 
-void MainWindow::stopConPty() {
-	if (m_conpty) {
-		ConPty *pty = m_conpty;
-		m_conpty = nullptr;
-		pty->disconnect(this);
-		// ~ConPty() stops the pseudo console and joins the pipe thread.
-		delete pty;
+void MainWindow::closeEvent(QCloseEvent *event) {
+	{
+		QSettings settings;
+		settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
+		settings.setValue(QStringLiteral("window/state"), saveState());
+		if (m_splitter)
+			settings.setValue(QStringLiteral("window/splitter"), m_splitter->saveState());
+		settings.setValue(QStringLiteral("window/sidebarVisible"), m_sidebar && m_sidebar->isVisible());
 	}
-	if (m_ptyStartButton) {
-		m_ptyStartButton->setEnabled(true);
-	}
-	if (m_ptyStopButton) {
-		m_ptyStopButton->setEnabled(false);
-	}
-	if (m_ptyInput) {
-		m_ptyInput->setEnabled(false);
-	}
-	if (m_ptyStatus) {
-		m_ptyStatus->setText(QStringLiteral("Stopped"));
-	}
-}
-
-void MainWindow::onPtyReadyRead() {
-	if (!m_conpty) {
-		return;
-	}
-	const QByteArray data = m_conpty->readAll();
-	if (data.isEmpty()) {
-		return;
-	}
-	const QString text = stripAnsiEscapes(QString::fromUtf8(data));
-	if (text.isEmpty()) {
-		return;
-	}
-	m_ptyOutput->moveCursor(QTextCursor::End);
-	m_ptyOutput->insertPlainText(text);
-	m_ptyOutput->ensureCursorVisible();
-}
-
-void MainWindow::onPtyError() {
-	if (!m_conpty) {
-		return;
-	}
-	const QString error = m_conpty->errorString();
-	if (error.isEmpty()) {
-		return;
-	}
-	m_ptyStatus->setText(QStringLiteral("Process exited: %1").arg(error));
-	m_ptyOutput->appendPlainText(QStringLiteral("\n[ConPTY] %1").arg(error));
-	m_ptyStartButton->setEnabled(true);
-	m_ptyStopButton->setEnabled(false);
-	m_ptyInput->setEnabled(false);
-}
-
-void MainWindow::sendConPtyInput() {
-	if (!m_conpty) {
-		return;
-	}
-	const QString text = m_ptyInput->text();
-	m_conpty->write((text + QStringLiteral("\r\n")).toUtf8());
-	m_ptyInput->clear();
+	shutdownSessions();
+	event->accept();
 }
 
 // ---------------------------------------------------------------------------
-// Telnet Inspector
+// Diagnostics tabs (on-demand, preserve the original component demo)
+// ---------------------------------------------------------------------------
+
+void MainWindow::openDiagnosticsTab(QWidget *page, const QString &title, QPointer<QWidget> *slot) {
+	if (!page)
+		return;
+	if (slot)
+		*slot = page;
+	const int index = m_tabs->addTab(page, title);
+	m_tabs->setTabToolTip(index, tr("Component diagnostic page (not a terminal session)"));
+	m_stack->setCurrentWidget(m_tabs);
+	m_tabs->setCurrentIndex(index);
+	updateStatus();
+	updateActions();
+}
+
+void MainWindow::forgetDiagnosticsTab(QWidget *page) {
+	if (m_telnetTab == page)
+		m_telnetTab = nullptr;
+	if (m_cryptoTab == page)
+		m_cryptoTab = nullptr;
+	if (m_widgetsTab == page)
+		m_widgetsTab = nullptr;
+}
+
+void MainWindow::onShowTelnetInspector() {
+	if (m_telnetTab) {
+		const int index = m_tabs->indexOf(m_telnetTab);
+		if (index >= 0) {
+			m_stack->setCurrentWidget(m_tabs);
+			m_tabs->setCurrentIndex(index);
+			return;
+		}
+	}
+	openDiagnosticsTab(createTelnetTab(), tr("Telnet Inspector"), &m_telnetTab);
+}
+
+void MainWindow::onShowCryptoUtilities() {
+	if (m_cryptoTab) {
+		const int index = m_tabs->indexOf(m_cryptoTab);
+		if (index >= 0) {
+			m_stack->setCurrentWidget(m_tabs);
+			m_tabs->setCurrentIndex(index);
+			return;
+		}
+	}
+	openDiagnosticsTab(createCryptoUtilitiesTab(), tr("Crypto & Utilities"), &m_cryptoTab);
+}
+
+void MainWindow::onShowWidgets() {
+	if (m_widgetsTab) {
+		const int index = m_tabs->indexOf(m_widgetsTab);
+		if (index >= 0) {
+			m_stack->setCurrentWidget(m_tabs);
+			m_tabs->setCurrentIndex(index);
+			return;
+		}
+	}
+	openDiagnosticsTab(createWidgetsTab(), tr("Widgets Showcase"), &m_widgetsTab);
+}
+
+void MainWindow::onAbout() {
+	const QString text = tr(
+		"<h3>WindTerm Terminal Demo</h3>"
+		"<p>A terminal connection front-end built on the open-source WindTerm components.</p>"
+		"<p><b>Qt:</b> %1<br>"
+		"<b>libssh:</b> %2</p>"
+		"<p>Transports: Local shell (ConPTY), SSH (libssh/MbedTLS), Telnet (RFC 854), raw TCP.<br>"
+		"Connection profiles: %3</p>")
+							 .arg(QString::fromLatin1(qVersion()), SshSession::libsshVersion(),
+								  QDir::toNativeSeparators(m_store ? m_store->filePath() : QString()));
+	QMessageBox::about(this, tr("About WindTerm Terminal"), text);
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics: Telnet Inspector
 // ---------------------------------------------------------------------------
 
 QWidget *MainWindow::createTelnetTab() {
@@ -287,6 +1158,9 @@ QWidget *MainWindow::createTelnetTab() {
 }
 
 void MainWindow::updateTelnetInfo() {
+	if (!m_telnetCommandCode || !m_telnetOptionCode || !m_telnetCommandName || !m_telnetOptionName
+		|| !m_telnetOptionList)
+		return;
 	TelnetProtocol telnet;
 
 	const uchar command = static_cast<uchar>(m_telnetCommandCode->value());
@@ -316,123 +1190,7 @@ void MainWindow::updateTelnetInfo() {
 }
 
 // ---------------------------------------------------------------------------
-// SSH (libssh)
-// ---------------------------------------------------------------------------
-
-QWidget *MainWindow::createSshTab() {
-	QWidget *tab = new QWidget;
-	QVBoxLayout *layout = new QVBoxLayout(tab);
-
-	QFormLayout *form = new QFormLayout;
-	m_sshHost = new QLineEdit(tab);
-	m_sshHost->setPlaceholderText(QStringLiteral("host name or IP address"));
-	m_sshPort = new QLineEdit(QStringLiteral("22"), tab);
-	m_sshUser = new QLineEdit(tab);
-	m_sshPassword = new QLineEdit(tab);
-	m_sshPassword->setEchoMode(QLineEdit::Password);
-	m_sshCommand = new QLineEdit(QStringLiteral("uname -a"), tab);
-	form->addRow(QStringLiteral("Host:"), m_sshHost);
-	form->addRow(QStringLiteral("Port:"), m_sshPort);
-	form->addRow(QStringLiteral("User:"), m_sshUser);
-	form->addRow(QStringLiteral("Password:"), m_sshPassword);
-	form->addRow(QStringLiteral("Command:"), m_sshCommand);
-	layout->addLayout(form);
-
-	QHBoxLayout *buttons = new QHBoxLayout;
-	m_sshConnectButton = new QPushButton(QStringLiteral("Connect && Run"), tab);
-	m_sshDisconnectButton = new QPushButton(QStringLiteral("Cancel"), tab);
-	m_sshDisconnectButton->setEnabled(false);
-	m_sshStatus = new QLabel(QStringLiteral("Not connected. libssh %1 (mbedTLS backend)")
-								 .arg(SshWorker::libsshVersion()), tab);
-	buttons->addWidget(m_sshConnectButton);
-	buttons->addWidget(m_sshDisconnectButton);
-	buttons->addWidget(m_sshStatus, 1);
-	layout->addLayout(buttons);
-
-	layout->addWidget(new QLabel(QStringLiteral("Remote output:"), tab));
-	m_sshOutput = createMonospaceOutput(tab);
-	layout->addWidget(m_sshOutput, 1);
-
-	connect(m_sshConnectButton, &QPushButton::clicked, this, &MainWindow::connectSsh);
-	connect(m_sshDisconnectButton, &QPushButton::clicked, this, &MainWindow::disconnectSsh);
-	return tab;
-}
-
-void MainWindow::connectSsh() {
-	if (m_sshThread) {
-		return;
-	}
-
-	SshWorker::Options options;
-	options.host = m_sshHost->text().trimmed();
-	if (options.host.isEmpty()) {
-		m_sshStatus->setText(QStringLiteral("Enter a host name first."));
-		m_sshHost->setFocus();
-		return;
-	}
-	bool ok = false;
-	const int port = m_sshPort->text().trimmed().toInt(&ok);
-	options.port = static_cast<quint16>((ok && port > 0 && port < 65536) ? port : 22);
-	options.user = m_sshUser->text().trimmed();
-	options.password = m_sshPassword->text();
-	options.command = m_sshCommand->text().isEmpty() ? QStringLiteral("whoami") : m_sshCommand->text();
-
-	m_sshOutput->clear();
-	m_sshStatus->setText(QStringLiteral("Connecting to %1:%2 ...").arg(options.host).arg(options.port));
-	m_sshConnectButton->setEnabled(false);
-	m_sshDisconnectButton->setEnabled(true);
-
-	QThread *thread = new QThread(this);
-	SshWorker *worker = new SshWorker;
-	worker->setOptions(options);
-	worker->moveToThread(thread);
-
-	connect(thread, &QThread::started, worker, &SshWorker::run);
-	connect(worker, &SshWorker::output, this, &MainWindow::onSshOutput);
-	connect(worker, &SshWorker::error, this, &MainWindow::onSshError);
-	connect(worker, &SshWorker::finished, thread, &QThread::quit);
-	connect(worker, &SshWorker::finished, worker, &QObject::deleteLater);
-	connect(thread, &QThread::finished, this, &MainWindow::onSshFinished);
-	connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-
-	m_sshThread = thread;
-	m_sshWorker = worker;
-	thread->start();
-}
-
-void MainWindow::disconnectSsh() {
-	if (m_sshWorker) {
-		m_sshWorker->cancel();
-		m_sshStatus->setText(QStringLiteral("Cancelling..."));
-		m_sshDisconnectButton->setEnabled(false);
-	}
-}
-
-void MainWindow::onSshOutput(const QString &text) {
-	m_sshOutput->moveCursor(QTextCursor::End);
-	m_sshOutput->insertPlainText(text);
-	m_sshOutput->ensureCursorVisible();
-}
-
-void MainWindow::onSshError(const QString &message) {
-	m_sshOutput->appendPlainText(QStringLiteral("\n[ssh error] %1").arg(message));
-	m_sshStatus->setText(message);
-}
-
-void MainWindow::onSshFinished() {
-	m_sshThread = nullptr;
-	m_sshWorker = nullptr;
-	m_sshConnectButton->setEnabled(true);
-	m_sshDisconnectButton->setEnabled(false);
-	if (m_sshStatus->text() == QStringLiteral("Cancelling...")) {
-		m_sshStatus->setText(QStringLiteral("Disconnected"));
-	} else if (m_sshStatus->text().startsWith(QStringLiteral("Connecting"))) {
-		m_sshStatus->setText(QStringLiteral("Disconnected"));
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Crypto & Utilities
+// Diagnostics: Crypto & Utilities
 // ---------------------------------------------------------------------------
 
 QWidget *MainWindow::createCryptoUtilitiesTab() {
@@ -486,6 +1244,8 @@ QWidget *MainWindow::createCryptoUtilitiesTab() {
 }
 
 void MainWindow::runCryptoDemo() {
+	if (!m_cryptoPassword || !m_cryptoOutput)
+		return;
 	const QString passwordText = m_cryptoPassword->text();
 	const QByteArray password = passwordText.toUtf8();
 	const QByteArray salt = Cryptographic::salt();
@@ -512,6 +1272,8 @@ void MainWindow::runCryptoDemo() {
 }
 
 void MainWindow::runRegexDemo() {
+	if (!m_regexOutput)
+		return;
 	const QByteArray pattern = QByteArrayLiteral("([A-Za-z_]+)-([0-9]+)");
 	const QByteArray subject = QByteArrayLiteral("release-windterm-2026 build-42");
 
@@ -593,6 +1355,8 @@ void MainWindow::runRegexDemo() {
 }
 
 void MainWindow::runUtilityChecks() {
+	if (!m_utilityOutput)
+		return;
 	QStringList lines;
 
 	// CircularBuffer
@@ -652,7 +1416,7 @@ void MainWindow::runUtilityChecks() {
 }
 
 // ---------------------------------------------------------------------------
-// Widgets showcase
+// Diagnostics: Widgets showcase
 // ---------------------------------------------------------------------------
 
 QWidget *MainWindow::createWidgetsTab() {
@@ -711,8 +1475,9 @@ QWidget *MainWindow::createWidgetsTab() {
 	m_scrollValueLabel->setText(QStringLiteral("value = %1 / %2")
 									.arg(m_scrollBar->value()).arg(m_scrollBar->maximum()));
 	connect(m_scrollBar, &ScrollBar::valueChanged, this, [this](qint64 value, qint64) {
-		m_scrollValueLabel->setText(QStringLiteral("value = %1 / %2")
-										.arg(value).arg(m_scrollBar->maximum()));
+		if (m_scrollValueLabel)
+			m_scrollValueLabel->setText(QStringLiteral("value = %1 / %2")
+											.arg(value).arg(m_scrollBar->maximum()));
 	});
 
 	// --- PopupWidget ---

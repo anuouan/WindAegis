@@ -1,12 +1,18 @@
 #include "SelfTest.h"
 
+#include <QApplication>
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QTextStream>
 #include <QThread>
 #include <QVBoxLayout>
@@ -15,6 +21,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -24,14 +31,21 @@
 #include <oniguruma.h>
 
 #include "CircularBuffer.h"
+#include "ConnectionProfile.h"
+#include "ConnectionStore.h"
 #include "ConPty.h"
 #include "Cryptographic.h"
+#include "LocalSession.h"
 #include "MemoryPointer.h"
 #include "PopupWidget.h"
 #include "ScopeGuard.h"
 #include "ScrollBar.h"
+#include "SshSession.h"
 #include "Splitter.h"
 #include "TelnetProtocol.h"
+#include "TelnetSession.h"
+#include "TerminalEmulator.h"
+#include "TerminalView.h"
 #include "ThreadLocal.h"
 
 namespace {
@@ -49,6 +63,20 @@ int *allocInt(int value) {
 	return p;
 }
 
+bool waitUntil(const std::function<bool()> &predicate, int timeoutMs, int sliceMs = 10) {
+	QElapsedTimer timer;
+	timer.start();
+	while (timer.elapsed() < timeoutMs) {
+		QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+		if (predicate()) {
+			return true;
+		}
+		QThread::msleep(static_cast<unsigned long>(sliceMs));
+	}
+	QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+	return predicate();
+}
+
 } // namespace
 
 int SelfTest::runAll(QTextStream *out) {
@@ -63,6 +91,11 @@ int SelfTest::runAll(QTextStream *out) {
 		{ QStringLiteral("libssh (mbedTLS backend)"), checkLibssh() },
 		{ QStringLiteral("ConPTY (cmd.exe)"), checkConPty() },
 		{ QStringLiteral("Widgets (ScrollBar/Splitter/PopupWidget)"), checkWidgets() },
+		{ QStringLiteral("TerminalEmulator (VT100/xterm)"), checkTerminalEmulator() },
+		{ QStringLiteral("TerminalView (keyboard/selection/zoom)"), checkTerminalView() },
+		{ QStringLiteral("ConnectionStore (JSON profiles)"), checkConnectionStore() },
+		{ QStringLiteral("LocalSession (ConPTY)"), checkLocalSession() },
+		{ QStringLiteral("TelnetSession (negotiation/NAWS)"), checkTelnetSession() },
 	};
 
 	int failures = 0;
@@ -654,4 +687,715 @@ QString SelfTest::checkWidgets() {
 	}
 
 	return QString();
+}
+
+QString SelfTest::checkTerminalEmulator() {
+	TerminalEmulator emu(24, 80);
+	if (emu.rows() != 24 || emu.columns() != 80) {
+		return QStringLiteral("initial size is %1x%2, expected 24x80").arg(emu.rows()).arg(emu.columns());
+	}
+
+	// Plain text and cursor movement.
+	emu.feed(QByteArrayLiteral("Hello"));
+	if (!emu.screenText().contains(QStringLiteral("Hello"))) {
+		return QStringLiteral("plain text was not rendered: %1").arg(emu.screenText().trimmed());
+	}
+	if (emu.cursorRow() != 0 || emu.cursorColumn() != 5) {
+		return QStringLiteral("cursor after 'Hello' is (%1,%2), expected (0,5)")
+			.arg(emu.cursorRow()).arg(emu.cursorColumn());
+	}
+
+	// SGR colors.
+	emu.feed(QByteArrayLiteral("\x1b[31mR\x1b[0m"));
+	const TerminalEmulator::Cell redCell = emu.lineAt(0).at(5);
+	if (redCell.ch != U'R') {
+		return QStringLiteral("expected 'R' at column 5, found U+%1").arg(QString::number(redCell.ch, 16));
+	}
+	if (!TerminalEmulator::isIndexedColor(redCell.fg) || TerminalEmulator::colorIndex(redCell.fg) != 1) {
+		return QStringLiteral("expected indexed color 1 for SGR 31, got 0x%1").arg(redCell.fg, 8, 16, QLatin1Char('0'));
+	}
+
+	// Erase display and cursor home.
+	emu.feed(QByteArrayLiteral("\x1b[2J\x1b[H"));
+	if (!emu.screenText().trimmed().isEmpty()) {
+		return QStringLiteral("ED 2 did not clear the screen: '%1'").arg(emu.screenText().trimmed());
+	}
+
+	// Cursor position report (DSR 6).
+	QByteArray response;
+	QObject::connect(&emu, &TerminalEmulator::response, [&response](const QByteArray &data) {
+		response.append(data);
+	});
+	emu.feed(QByteArrayLiteral("Hi\x1b[6n"));
+	if (response != QByteArrayLiteral("\x1b[1;3R")) {
+		return QStringLiteral("DSR 6 response was '%1', expected ESC[1;3R")
+			.arg(QString::fromLatin1(response).replace(QChar('\x1b'), QLatin1String("<ESC>")));
+	}
+
+	// OSC window title.
+	emu.feed(QByteArrayLiteral("\x1b]0;WindTerm Title\x07"));
+	if (emu.title() != QStringLiteral("WindTerm Title")) {
+		return QStringLiteral("OSC title is '%1'").arg(emu.title());
+	}
+
+	// Wide (CJK) character occupies two cells.
+	emu.feed(QByteArrayLiteral("\r\n"));
+	emu.reset();
+	const int before = emu.cursorColumn();
+	emu.feed(QString::fromUtf8("\xE4\xB8\xAD")); // U+4E2D
+	if (emu.cursorColumn() - before != 2) {
+		return QStringLiteral("CJK character advanced the cursor by %1, expected 2")
+			.arg(emu.cursorColumn() - before);
+	}
+	if (TerminalEmulator::charWidth(U'\x4E2D') != 2) {
+		return QStringLiteral("charWidth(U+4E2D) != 2");
+	}
+
+	// DEC special graphics charset (G0).
+	emu.reset();
+	emu.feed(QByteArrayLiteral("\x1b(0q\x1b(B"));
+	const QString decText = emu.lineText(emu.historySize());
+	if (!decText.contains(QChar(0x2500))) {
+		return QStringLiteral("DEC special graphics 'q' did not produce U+2500: '%1'").arg(decText.trimmed());
+	}
+
+	// Alternate screen buffer.
+	emu.reset();
+	emu.feed(QByteArrayLiteral("main"));
+	emu.feed(QByteArrayLiteral("\x1b[?1049h"));
+	if (!emu.alternativeScreen()) {
+		return QStringLiteral("?1049h did not activate the alternate screen");
+	}
+	if (emu.historySize() != 0) {
+		return QStringLiteral("historySize() should be 0 on the alternate screen, got %1").arg(emu.historySize());
+	}
+	emu.feed(QByteArrayLiteral("alt"));
+	if (!emu.screenText().contains(QStringLiteral("alt"))) {
+		return QStringLiteral("text was not written to the alternate screen");
+	}
+	emu.feed(QByteArrayLiteral("\x1b[?1049l"));
+	if (emu.alternativeScreen()) {
+		return QStringLiteral("?1049l did not leave the alternate screen");
+	}
+	if (!emu.screenText().contains(QStringLiteral("main"))) {
+		return QStringLiteral("main screen content was not restored");
+	}
+
+	// Scrollback: write more lines than the screen can hold.
+	emu.reset();
+	for (int i = 0; i < 40; ++i) {
+		emu.feed(QStringLiteral("line %1\r\n").arg(i));
+	}
+	if (emu.historySize() <= 0) {
+		return QStringLiteral("scrolling 40 lines on a 24-row terminal produced no history");
+	}
+	if (!emu.fullText().contains(QStringLiteral("line 0"))) {
+		return QStringLiteral("fullText() lost the first line after scrolling");
+	}
+	emu.clearScrollback();
+	if (emu.historySize() != 0) {
+		return QStringLiteral("clearScrollback() left %1 history lines").arg(emu.historySize());
+	}
+
+	// Scroll region: content scrolls only inside the region.
+	emu.reset();
+	for (int i = 0; i < 6; ++i) {
+		emu.feed(QStringLiteral("row%1\r\n").arg(i));
+	}
+	emu.feed(QByteArrayLiteral("\x1b[2;4r\x1b[4;1H\n"));
+	// Row 0 and row 5 are outside [2,4] (1-based), so they must be untouched.
+	if (emu.lineText(emu.historySize() + 0).trimmed() != QStringLiteral("row0")) {
+		return QStringLiteral("scroll region modified row 1: '%1'")
+			.arg(emu.lineText(emu.historySize()).trimmed());
+	}
+	if (emu.lineText(emu.historySize() + 5).trimmed() != QStringLiteral("row5")) {
+		return QStringLiteral("scroll region modified row 6: '%1'")
+			.arg(emu.lineText(emu.historySize() + 5).trimmed());
+	}
+	emu.feed(QByteArrayLiteral("\x1b[r"));
+
+	// Modes and resize.
+	emu.feed(QByteArrayLiteral("\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?25l"));
+	if (!emu.applicationCursorKeys() || !emu.bracketedPaste() || emu.mouseReportingMode() != 1000 || emu.cursorVisible()) {
+		return QStringLiteral("DEC private modes were not applied");
+	}
+	emu.resize(10, 40);
+	if (emu.rows() != 10 || emu.columns() != 40) {
+		return QStringLiteral("resize(10, 40) resulted in %1x%2").arg(emu.rows()).arg(emu.columns());
+	}
+
+	// UTF-8 replacement of invalid sequences must not crash or stall.
+	emu.feed(QByteArray::fromRawData("\xff\xfe", 2));
+	emu.feed(QByteArrayLiteral("ok"));
+	if (!emu.screenText().contains(QStringLiteral("ok"))) {
+		return QStringLiteral("emulator did not recover after invalid UTF-8");
+	}
+
+	return QString();
+}
+
+QString SelfTest::checkTerminalView() {
+	TerminalView view;
+	view.resize(800, 600);
+	view.show();
+	QCoreApplication::processEvents();
+
+	QByteArray written;
+	QObject::connect(&view, &TerminalView::dataWritten, [&written](const QByteArray &data) {
+		written.append(data);
+	});
+
+	auto sendKey = [&view](int key, Qt::KeyboardModifiers modifiers, const QString &text) {
+		QKeyEvent press(QEvent::KeyPress, key, modifiers, text);
+		QApplication::sendEvent(&view, &press);
+	};
+
+	sendKey(Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+	sendKey(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+	if (written != QByteArrayLiteral("a\r")) {
+		return QStringLiteral("typed keys produced '%1', expected 'a\\r'").arg(QString::fromLatin1(written.toHex()));
+	}
+
+	written.clear();
+	sendKey(Qt::Key_C, Qt::ControlModifier, QStringLiteral("\x03"));
+	if (written != QByteArrayLiteral("\x03")) {
+		return QStringLiteral("Ctrl+C produced '%1', expected 0x03").arg(QString::fromLatin1(written.toHex()));
+	}
+
+	written.clear();
+	sendKey(Qt::Key_Up, Qt::NoModifier, QString());
+	if (written != QByteArrayLiteral("\x1b[A")) {
+		return QStringLiteral("Up arrow produced '%1', expected ESC[A").arg(QString::fromLatin1(written.toHex()));
+	}
+
+	written.clear();
+	view.emulator()->feed(QByteArrayLiteral("\x1b[?1h"));
+	sendKey(Qt::Key_Up, Qt::NoModifier, QString());
+	if (written != QByteArrayLiteral("\x1bOA")) {
+		return QStringLiteral("Up arrow in application mode produced '%1', expected ESCOA")
+			.arg(QString::fromLatin1(written.toHex()));
+	}
+	view.emulator()->feed(QByteArrayLiteral("\x1b[?1l"));
+
+	// Zoom limits.
+	if (view.fontSize() != 10) {
+		return QStringLiteral("default font size is %1, expected 10").arg(view.fontSize());
+	}
+	view.zoomIn();
+	if (view.fontSize() != 11) {
+		return QStringLiteral("zoomIn() gave %1").arg(view.fontSize());
+	}
+	view.zoomOut();
+	view.zoomOut();
+	if (view.fontSize() != 9) {
+		return QStringLiteral("zoomOut() gave %1, expected 9").arg(view.fontSize());
+	}
+	view.resetZoom();
+	if (view.fontSize() != 10) {
+		return QStringLiteral("resetZoom() gave %1").arg(view.fontSize());
+	}
+
+	// Selection and size reporting.
+	view.emulator()->feed(QByteArrayLiteral("hello world\r\nsecond line"));
+	view.selectAll();
+	if (!view.hasSelection()) {
+		return QStringLiteral("selectAll() did not create a selection");
+	}
+	const QString selected = view.selectedText();
+	if (!selected.contains(QStringLiteral("hello world"))) {
+		return QStringLiteral("selectedText() = '%1'").arg(selected);
+	}
+	view.clearSelection();
+	if (view.hasSelection()) {
+		return QStringLiteral("clearSelection() did not clear the selection");
+	}
+
+	// Clearing scrollback and resetting.
+	for (int i = 0; i < 40; ++i) {
+		view.emulator()->feed(QStringLiteral("scroll %1\r\n").arg(i));
+	}
+	if (view.emulator()->historySize() <= 0) {
+		return QStringLiteral("expected scrollback history");
+	}
+	view.clearScrollback();
+	if (view.emulator()->historySize() != 0) {
+		return QStringLiteral("clearScrollback() left history");
+	}
+	view.resetTerminal();
+	if (view.emulator()->cursorRow() != 0 || view.emulator()->cursorColumn() != 0
+		|| !view.emulator()->screenText().trimmed().isEmpty()) {
+		return QStringLiteral("resetTerminal() did not reset the emulator state");
+	}
+
+	view.hide();
+	return QString();
+}
+
+QString SelfTest::checkConnectionStore() {
+	QTemporaryDir dir;
+	if (!dir.isValid()) {
+		return QStringLiteral("could not create a temporary directory");
+	}
+
+	ConnectionStore store;
+	const QString path = dir.filePath(QStringLiteral("connections.json"));
+	store.setFilePath(path);
+
+	QString error;
+	if (!store.load(&error)) {
+		return QStringLiteral("load() of a new store failed: %1").arg(error);
+	}
+	if (store.profiles().isEmpty()) {
+		return QStringLiteral("new store was seeded with no profiles");
+	}
+	const int seeded = store.profiles().size();
+
+	ConnectionProfile added;
+	added.name = QStringLiteral("Test SSH");
+	added.protocol = ConnectionProtocol::Ssh;
+	added.host = QStringLiteral("example.com");
+	added.port = 2222;
+	added.username = QStringLiteral("alice");
+	added.sshAuth = SshAuth::PrivateKey;
+	added.privateKeyPath = QStringLiteral("C:/keys/id_ed25519");
+	const int index = store.add(added);
+	if (index != seeded) {
+		return QStringLiteral("add() returned %1, expected %2").arg(index).arg(seeded);
+	}
+	if (!store.save(&error)) {
+		return QStringLiteral("save() failed: %1").arg(error);
+	}
+
+	ConnectionStore reloaded;
+	reloaded.setFilePath(path);
+	if (!reloaded.load(&error)) {
+		return QStringLiteral("reload failed: %1").arg(error);
+	}
+	if (reloaded.profiles().size() != seeded + 1) {
+		return QStringLiteral("reloaded %1 profiles, expected %2")
+			.arg(reloaded.profiles().size()).arg(seeded + 1);
+	}
+	ConnectionProfile saved = reloaded.profiles().at(index);
+	if (saved.name != added.name || saved.protocol != ConnectionProtocol::Ssh || saved.host != added.host
+		|| saved.port != 2222 || saved.username != added.username
+		|| saved.sshAuth != SshAuth::PrivateKey || saved.privateKeyPath != added.privateKeyPath) {
+		return QStringLiteral("reloaded profile does not match the saved one");
+	}
+	if (saved.id.isEmpty() || saved.endpointText() != QStringLiteral("alice@example.com:2222")) {
+		return QStringLiteral("unexpected profile id/endpoint: id='%1' endpoint='%2'")
+			.arg(saved.id, saved.endpointText());
+	}
+
+	saved.name = QStringLiteral("Renamed");
+	if (!reloaded.update(saved)) {
+		return QStringLiteral("update() returned false");
+	}
+	if (!reloaded.save(&error)) {
+		return QStringLiteral("save() after update failed: %1").arg(error);
+	}
+	ConnectionStore reloaded2;
+	reloaded2.setFilePath(path);
+	if (!reloaded2.load(&error)) {
+		return QStringLiteral("second reload failed: %1").arg(error);
+	}
+	if (reloaded2.profile(saved.id).name != QStringLiteral("Renamed")) {
+		return QStringLiteral("updated name was not persisted");
+	}
+
+	if (!reloaded2.remove(saved.id)) {
+		return QStringLiteral("remove() returned false");
+	}
+	if (reloaded2.indexOf(saved.id) != -1) {
+		return QStringLiteral("removed profile is still present");
+	}
+	if (!reloaded2.save(&error)) {
+		return QStringLiteral("save() after remove failed: %1").arg(error);
+	}
+
+	// Corrupt file handling: load() reports failure and falls back to defaults.
+	ConnectionStore corrupt;
+	const QString badPath = dir.filePath(QStringLiteral("corrupt.json"));
+	corrupt.setFilePath(badPath);
+	{
+		QFile file(badPath);
+		if (!file.open(QIODevice::WriteOnly)) {
+			return QStringLiteral("cannot write corrupt file");
+		}
+		file.write("{ not json");
+	}
+	QString corruptError;
+	if (corrupt.load(&corruptError)) {
+		return QStringLiteral("load() of a corrupt file returned true");
+	}
+	if (corruptError.isEmpty()) {
+		return QStringLiteral("load() of a corrupt file did not report an error");
+	}
+	if (corrupt.profiles().isEmpty()) {
+		return QStringLiteral("corrupt store has no fallback profiles");
+	}
+
+	return QString();
+}
+
+QString SelfTest::checkLocalSession() {
+	if (!ConPty::isAvailable()) {
+		return QStringLiteral("ConPTY is not available on this Windows version");
+	}
+
+	// Failure path: empty command fails synchronously.
+	{
+		LocalSession::Options bad;
+		bad.command.clear();
+		LocalSession badSession(bad);
+		bool badFinished = false;
+		QObject::connect(&badSession, &TerminalSession::finished, [&badFinished]() {
+			badFinished = true;
+		});
+		badSession.start();
+		if (badSession.state() != TerminalSession::Failed) {
+			return QStringLiteral("empty command should fail, state is %1").arg(int(badSession.state()));
+		}
+		if (!badFinished) {
+			return QStringLiteral("Failed session did not emit finished()");
+		}
+	}
+
+	LocalSession::Options options;
+	options.command = QStringLiteral("cmd.exe");
+	options.arguments = QStringLiteral("/k");
+	options.rows = 24;
+	options.columns = 80;
+
+	LocalSession session(options);
+	TerminalEmulator emulator(24, 80);
+	QByteArray raw;
+	QObject::connect(&session, &TerminalSession::output, [&emulator, &raw](const QByteArray &data) {
+		raw.append(data);
+		emulator.feed(data);
+	});
+	bool finished = false;
+	TerminalSession::State finalState = TerminalSession::Idle;
+	QString finalDetail;
+	QObject::connect(&session, &TerminalSession::stateChanged,
+					 [&](TerminalSession::State state, const QString &detail) {
+						 if (state == TerminalSession::Closed || state == TerminalSession::Failed) {
+							 finalState = state;
+							 finalDetail = detail;
+						 }
+					 });
+	QObject::connect(&session, &TerminalSession::finished, [&finished]() {
+		finished = true;
+	});
+
+	session.start();
+	if (!waitUntil([&]() { return session.isConnected() || session.isFinished(); }, 10000)) {
+		return QStringLiteral("LocalSession did not connect within 10s");
+	}
+	if (!session.isConnected()) {
+		return QStringLiteral("LocalSession failed to start: %1").arg(session.stateDetail());
+	}
+
+	// Build the marker from two pieces so the echoed command line does not
+	// already contain the full marker text.
+	session.write(QByteArrayLiteral("set A=WINDTERM_LOCAL\r\n"));
+	session.write(QByteArrayLiteral("set B=_OK\r\n"));
+	session.write(QByteArrayLiteral("echo %A%%B%\r\n"));
+
+	const bool sawMarker = waitUntil([&]() {
+		return emulator.fullText().contains(QStringLiteral("WINDTERM_LOCAL_OK"));
+	}, 10000);
+	if (!sawMarker) {
+		QString preview = QString::fromUtf8(raw.left(400));
+		preview.replace(QLatin1Char('\x1b'), QLatin1String("<ESC>"));
+		preview.replace(QLatin1Char('\r'), QLatin1String("<CR>"));
+		preview.replace(QLatin1Char('\n'), QLatin1String("<LF>"));
+		session.stop();
+		return QStringLiteral("marker not seen within 10s (%1 bytes): %2").arg(raw.size()).arg(preview);
+	}
+
+	session.resize(30, 100);
+	if (!waitUntil([&]() { return !session.isConnected() || session.state() == TerminalSession::Connected; }, 500)) {
+		session.stop();
+		return QStringLiteral("session did not survive resize");
+	}
+
+	session.stop();
+	if (!waitUntil([&]() { return finished; }, 5000)) {
+		return QStringLiteral("stop() did not emit finished() within 5s");
+	}
+	if (finalState != TerminalSession::Closed || !session.isFinished()) {
+		return QStringLiteral("after stop(): state=%1 detail='%2'").arg(int(session.state())).arg(finalDetail);
+	}
+
+	return QString();
+}
+
+QString SelfTest::checkTelnetSession() {
+	QTcpServer server;
+	if (!server.listen(QHostAddress::LocalHost, 0)) {
+		return QStringLiteral("could not listen on localhost: %1").arg(server.errorString());
+	}
+
+	QTcpSocket *peer = nullptr;
+	QByteArray received;
+	QObject::connect(&server, &QTcpServer::newConnection, [&]() {
+		peer = server.nextPendingConnection();
+		QObject::connect(peer, &QTcpSocket::readyRead, [&]() {
+			received.append(peer->readAll());
+		});
+	});
+
+	TelnetSession::Options options;
+	options.host = QStringLiteral("127.0.0.1");
+	options.port = server.serverPort();
+	options.termType = QStringLiteral("xterm-256color");
+	options.rows = 24;
+	options.columns = 80;
+
+	TelnetSession session(options);
+	QByteArray output;
+	QStringList negotiation;
+	bool finished = false;
+	QObject::connect(&session, &TerminalSession::output, [&output](const QByteArray &data) {
+		output.append(data);
+	});
+	QObject::connect(&session, &TelnetSession::negotiationEvent, [&negotiation](const QString &event) {
+		negotiation.append(event);
+	});
+	QObject::connect(&session, &TerminalSession::finished, [&finished]() {
+		finished = true;
+	});
+
+	session.start();
+	if (!waitUntil([&]() { return session.isConnected() || session.isFinished(); }, 5000)) {
+		return QStringLiteral("TelnetSession did not connect within 5s");
+	}
+	if (!session.isConnected()) {
+		return QStringLiteral("TelnetSession failed to connect: %1").arg(session.stateDetail());
+	}
+	if (!waitUntil([&]() { return peer != nullptr; }, 2000)) {
+		return QStringLiteral("server did not accept the connection");
+	}
+
+	// The client announces WILL TTYPE/NAWS/SGA on connect.
+	const QByteArray willTtype = QByteArrayLiteral("\xff\xfb\x18");
+	const QByteArray willNaws = QByteArrayLiteral("\xff\xfb\x1f");
+	const QByteArray willSga = QByteArrayLiteral("\xff\xfb\x03");
+	if (!waitUntil([&]() {
+			return received.contains(willTtype) && received.contains(willNaws) && received.contains(willSga);
+		}, 3000)) {
+		return QStringLiteral("client did not send WILL TTYPE/NAWS/SGA: %1").arg(QString::fromLatin1(received.toHex()));
+	}
+
+	// Server side: DO NAWS, DO TTYPE, WILL ECHO, SB TTYPE SEND, and plain data
+	// containing an escaped 0xFF (IAC IAC).
+	const QByteArray doNaws = QByteArrayLiteral("\xff\xfd\x1f");
+	const QByteArray doTtype = QByteArrayLiteral("\xff\xfd\x18");
+	const QByteArray willEcho = QByteArrayLiteral("\xff\xfb\x01");
+	const QByteArray sbTtypeSend = QByteArrayLiteral("\xff\xfa\x18\x01\xff\xf0");
+	const QByteArray serverData = QByteArrayLiteral("hello \xff\xff world\r\n");
+	peer->write(doNaws);
+	peer->write(doTtype);
+	peer->write(willEcho);
+	peer->write(sbTtypeSend);
+	peer->write(serverData);
+	peer->flush();
+
+	const QByteArray sbNaws80x24 = QByteArrayLiteral("\xff\xfa\x1f\x00\x50\x00\x18\xff\xf0");
+	const QByteArray sbTtypeIs = QByteArrayLiteral("\xff\xfa\x18\x00xterm-256color\xff\xf0");
+	const QByteArray doEcho = QByteArrayLiteral("\xff\xfd\x01");
+	if (!waitUntil([&]() {
+			return received.contains(sbNaws80x24) && received.contains(sbTtypeIs) && received.contains(doEcho);
+		}, 3000)) {
+		return QStringLiteral("missing negotiation reply (NAWS/TTYPE/ECHO): %1").arg(QString::fromLatin1(received.toHex()));
+	}
+	if (!waitUntil([&]() { return output == QByteArrayLiteral("hello \xff world\r\n"); }, 3000)) {
+		return QStringLiteral("data output was '%1', expected 'hello \\xff world\\r\\n'")
+			.arg(QString::fromLatin1(output.toHex()));
+	}
+
+	// Resize must produce a new NAWS subnegotiation (100 columns, 30 rows).
+	received.clear();
+	session.resize(30, 100);
+	const QByteArray sbNaws100x30 = QByteArrayLiteral("\xff\xfa\x1f\x00\x64\x00\x1e\xff\xf0");
+	if (!waitUntil([&]() { return received.contains(sbNaws100x30); }, 3000)) {
+		return QStringLiteral("resize did not send NAWS 100x30: %1").arg(QString::fromLatin1(received.toHex()));
+	}
+
+	// Outbound data: CR LF stays CR LF (NVT) and IAC is doubled.
+	received.clear();
+	session.write(QByteArrayLiteral("ls\r"));
+	if (!waitUntil([&]() { return received.contains(QByteArrayLiteral("ls\r\n")); }, 3000)) {
+		return QStringLiteral("write(\"ls\\r\") did not send \"ls\\r\\n\": %1")
+			.arg(QString::fromLatin1(received.toHex()));
+	}
+	received.clear();
+	session.write(QByteArrayLiteral("\xff"));
+	if (!waitUntil([&]() { return received.contains(QByteArrayLiteral("\xff\xff")); }, 3000)) {
+		return QStringLiteral("write(0xFF) did not escape to IAC IAC: %1")
+			.arg(QString::fromLatin1(received.toHex()));
+	}
+
+	// Remote close must finish the session.
+	session.stop();
+	if (!waitUntil([&]() { return finished; }, 3000)) {
+		return QStringLiteral("stop() did not emit finished()");
+	}
+	if (session.state() != TerminalSession::Closed) {
+		return QStringLiteral("state after stop() is %1, expected Closed").arg(int(session.state()));
+	}
+
+	// Remote-initiated close.
+	TelnetSession session2(options);
+	bool finished2 = false;
+	QObject::connect(&session2, &TerminalSession::finished, [&finished2]() {
+		finished2 = true;
+	});
+	session2.start();
+	if (!waitUntil([&]() { return session2.isConnected() || session2.isFinished(); }, 5000)) {
+		return QStringLiteral("second TelnetSession did not connect");
+	}
+	if (!session2.isConnected()) {
+		return QStringLiteral("second TelnetSession failed: %1").arg(session2.stateDetail());
+	}
+	if (peer != nullptr) {
+		peer->disconnectFromHost();
+	}
+	if (!waitUntil([&]() { return finished2 && session2.state() == TerminalSession::Closed; }, 5000)) {
+		return QStringLiteral("remote close did not finish the session (state=%1)").arg(int(session2.state()));
+	}
+
+	return QString();
+}
+
+int SelfTest::runSshProbe(QTextStream *out) {
+	const QString host = qEnvironmentVariable("WT_PROBE_HOST", QStringLiteral("127.0.0.1"));
+	const int portValue = qEnvironmentVariableIntValue("WT_PROBE_PORT");
+	const quint16 port = portValue > 0 ? static_cast<quint16>(portValue) : quint16(22);
+	const QString user = qEnvironmentVariable("WT_PROBE_USER");
+	const QString password = qEnvironmentVariable("WT_PROBE_PASSWORD");
+	const QString keyPath = qEnvironmentVariable("WT_PROBE_KEY");
+	const QString passphrase = qEnvironmentVariable("WT_PROBE_PASSPHRASE");
+	const QString marker = qEnvironmentVariable("WT_PROBE_MARKER", QStringLiteral("WINDTERM_SSH_PROBE_OK"));
+	const QString command = qEnvironmentVariable(
+		"WT_PROBE_COMMAND", QStringLiteral("printf 'WINDTERM_SSH_PROBE_OK\\n'"));
+	const bool expectFail = !qEnvironmentVariable("WT_PROBE_EXPECT_FAIL").isEmpty();
+
+	QTemporaryDir tempDir;
+	QString knownHosts = qEnvironmentVariable("WT_PROBE_KNOWNHOSTS");
+	if (knownHosts.isEmpty()) {
+		knownHosts = tempDir.isValid() ? tempDir.filePath(QStringLiteral("known_hosts"))
+									   : QDir(QDir::tempPath()).filePath(QStringLiteral("windterm_probe_known_hosts"));
+	}
+	// Start from a clean known_hosts file unless the caller supplied one.
+	if (qEnvironmentVariable("WT_PROBE_KNOWNHOSTS").isEmpty()) {
+		QFile::remove(knownHosts);
+	}
+
+	SshSession::Options options;
+	options.host = host;
+	options.port = port;
+	options.user = user;
+	if (!keyPath.isEmpty()) {
+		options.authMethod = SshSession::Options::PrivateKey;
+		options.privateKeyPath = keyPath;
+		options.passphrase = passphrase;
+	} else {
+		options.authMethod = SshSession::Options::Password;
+		options.password = password;
+	}
+	options.knownHostsPath = knownHosts;
+	options.hostKeyPolicy = SshSession::Options::AcceptUnknown;
+	options.rows = 24;
+	options.columns = 80;
+
+	*out << "SSH probe: " << user << '@' << host << ':' << port
+		 << (keyPath.isEmpty() ? QStringLiteral(" (password)") : QStringLiteral(" (private key)"))
+		 << (expectFail ? QStringLiteral(" [expect failure]") : QString()) << '\n';
+	out->flush();
+
+	SshSession session(options);
+	TerminalEmulator emulator(24, 80);
+	QByteArray raw;
+	QObject::connect(&session, &TerminalSession::output, [&emulator, &raw](const QByteArray &data) {
+		if (raw.size() < 1024 * 1024)
+			raw.append(data);
+		emulator.feed(data);
+	});
+	QObject::connect(&session, &TerminalSession::stateChanged,
+					 [out](TerminalSession::State state, const QString &detail) {
+						 *out << "[state] " << int(state) << ' ' << detail << '\n';
+						 out->flush();
+					 });
+	QObject::connect(&session, &SshSession::statusMessage, [out](const QString &message) {
+		*out << "[status] " << message << '\n';
+		out->flush();
+	});
+	QObject::connect(&session, &SshSession::hostKeyPrompt,
+					 [&session](int status, const QString &fingerprint, const QString &keyType,
+								const QString &promptHost, quint16 promptPort, bool) {
+						 Q_UNUSED(status);
+						 Q_UNUSED(fingerprint);
+						 Q_UNUSED(keyType);
+						 Q_UNUSED(promptHost);
+						 Q_UNUSED(promptPort);
+						 session.answerHostKey(true, false);
+					 });
+	bool finished = false;
+	QObject::connect(&session, &TerminalSession::finished, [&finished]() {
+		finished = true;
+	});
+
+	auto dumpScreen = [out, &emulator, &raw]() {
+		*out << "---- terminal screen ----\n" << emulator.screenText() << "\n-------------------------\n";
+		if (!emulator.fullText().contains(QStringLiteral("WINDTERM_SSH_PROBE_OK"))) {
+			QString preview = QString::fromUtf8(raw.left(400));
+			preview.replace(QLatin1Char('\x1b'), QLatin1String("<ESC>"));
+			preview.replace(QLatin1Char('\r'), QLatin1String("<CR>"));
+			preview.replace(QLatin1Char('\n'), QLatin1String("<LF>"));
+			*out << "raw preview: " << preview << '\n';
+		}
+		out->flush();
+	};
+
+	session.start();
+
+	if (expectFail) {
+		const bool ended = waitUntil([&]() { return session.isFinished(); }, 30000);
+		const bool failed = ended && session.state() == TerminalSession::Failed;
+		*out << (failed ? "SSH PROBE RESULT: OK (failed as expected)"
+						: "SSH PROBE RESULT: UNEXPECTED")
+			 << " state=" << int(session.state()) << " detail='" << session.stateDetail() << "'\n";
+		out->flush();
+		return failed ? 0 : 1;
+	}
+
+	const bool connected = waitUntil([&]() { return session.isConnected() || session.isFinished(); }, 30000);
+	if (!session.isConnected()) {
+		*out << "SSH PROBE RESULT: FAILED TO CONNECT state=" << int(session.state())
+			 << " detail='" << session.stateDetail() << "'\n";
+		dumpScreen();
+		if (!finished && session.state() != TerminalSession::Idle) {
+			session.stop();
+			waitUntil([&]() { return finished; }, 5000);
+		}
+		return 1;
+	}
+
+	session.write(command.toUtf8() + '\n');
+	const bool sawMarker = waitUntil([&]() {
+		return emulator.fullText().contains(marker) || session.isFinished();
+	}, 20000);
+	const bool ok = sawMarker && emulator.fullText().contains(marker);
+
+	*out << (ok ? "SSH PROBE RESULT: OK\n" : "SSH PROBE RESULT: NO MARKER\n");
+	dumpScreen();
+
+	if (!finished) {
+		session.stop();
+		waitUntil([&]() { return finished; }, 12000);
+	}
+	*out << "final state=" << int(session.state()) << " detail='" << session.stateDetail() << "'\n";
+	out->flush();
+	return ok ? 0 : 1;
 }

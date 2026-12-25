@@ -21,6 +21,16 @@ public:
 	static QString checkLibssh();
 	static QString checkConPty();
 	static QString checkWidgets();
+	static QString checkTerminalEmulator();
+	static QString checkTerminalView();
+	static QString checkLocalSession();
+	static QString checkTelnetSession();
+	static QString checkConnectionStore();
+
+	// Connects to an SSH server described by WT_PROBE_* environment variables,
+	// runs a probe command through SshSession + TerminalEmulator and prints the
+	// screen.  Returns 0 on success.
+	static int runSshProbe(QTextStream *out);
 };
 
 #endif // SELFTEST_H
