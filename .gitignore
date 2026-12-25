@@ -1,0 +1,6 @@
+# 本地构建输出
+/build-demo/
+
+# 环境安装日志 / 工具生成文件
+/aqtinstall.log
+/src/libssh/compile_commands.json
