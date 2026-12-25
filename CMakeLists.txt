@@ -24,11 +24,32 @@ find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Network)
 # built separately.  See BUILD.md for the commands used to create these
 # directories.
 # ---------------------------------------------------------------------------
-set(WT_DEPS_ROOT "C:/Users/yanguoquan/code/WindTerm-build/install"
+# By default the dependency trees are expected next to the repository
+# (<repo>/../WindTerm-build/...).  They can be relocated with the environment
+# variables WT_DEPS_ROOT, WT_LIBSSH_BUILD_DIR and WT_ONIGMO_BUILD_DIR, or with
+# the matching -D cache entries passed to cmake.
+get_filename_component(_wt_default_root "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(_wt_default_deps_root "${_wt_default_root}/WindTerm-build/install")
+set(_wt_default_libssh_dir "${_wt_default_root}/WindTerm-build/build-libssh-0.11.5")
+set(_wt_default_onigmo_dir "${_wt_default_root}/WindTerm-build/build-onigmo")
+foreach(_wt_var WT_DEPS_ROOT WT_LIBSSH_BUILD_DIR WT_ONIGMO_BUILD_DIR)
+    if(DEFINED ENV{${_wt_var}} AND NOT "$ENV{${_wt_var}}" STREQUAL "")
+        get_filename_component(_wt_env_path "$ENV{${_wt_var}}" ABSOLUTE)
+        if(_wt_var STREQUAL "WT_DEPS_ROOT")
+            set(_wt_default_deps_root "${_wt_env_path}")
+        elseif(_wt_var STREQUAL "WT_LIBSSH_BUILD_DIR")
+            set(_wt_default_libssh_dir "${_wt_env_path}")
+        else()
+            set(_wt_default_onigmo_dir "${_wt_env_path}")
+        endif()
+    endif()
+endforeach()
+
+set(WT_DEPS_ROOT "${_wt_default_deps_root}"
     CACHE PATH "Install prefix containing mbedTLS and zlib headers/libraries")
-set(WT_LIBSSH_BUILD_DIR "C:/Users/yanguoquan/code/WindTerm-build/build-libssh-0.11.5"
+set(WT_LIBSSH_BUILD_DIR "${_wt_default_libssh_dir}"
     CACHE PATH "Build directory of libssh 0.11.5")
-set(WT_ONIGMO_BUILD_DIR "C:/Users/yanguoquan/code/WindTerm-build/build-onigmo"
+set(WT_ONIGMO_BUILD_DIR "${_wt_default_onigmo_dir}"
     CACHE PATH "Build directory of the WindTerm modified Onigmo")
 
 set(WT_LIBSSH_LIBRARY "${WT_LIBSSH_BUILD_DIR}/src/libssh.a")
