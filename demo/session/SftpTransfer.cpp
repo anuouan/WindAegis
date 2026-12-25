@@ -1171,6 +1171,15 @@ void SftpTransfer::start()
         failImmediate(QStringLiteral("No remote path configured."));
         return;
     }
+    if (m_options.port == 0) {
+        failImmediate(QStringLiteral("Invalid port: 0 (expected 1-65535)."));
+        return;
+    }
+    if (m_options.connectTimeoutSeconds < 0) {
+        failImmediate(QStringLiteral("Invalid connect timeout: %1 seconds (expected 0 or greater).")
+                          .arg(m_options.connectTimeoutSeconds));
+        return;
+    }
 
     QString knownHosts;
     QString error;

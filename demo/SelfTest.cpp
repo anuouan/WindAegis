@@ -104,6 +104,7 @@ int SelfTest::runAll(QTextStream *out) {
 		{ QStringLiteral("TelnetSession (negotiation/NAWS)"), checkTelnetSession() },
 		{ QStringLiteral("Logging (levels/rotation/categories)"), checkLogging() },
 		{ QStringLiteral("PerformanceMonitor (counters/heartbeat)"), checkPerformanceMonitor() },
+		{ QStringLiteral("Session option validation"), checkSessionOptions() },
 	};
 
 	int failures = 0;
@@ -1636,6 +1637,113 @@ QString SelfTest::checkPerformanceMonitor() {
 	};
 	error = run();
 	Log::init(saved);
+	return error;
+}
+
+QString SelfTest::checkSessionOptions() {
+	// Invalid SSH options must fail synchronously before any worker/thread is
+	// created, so no network traffic can leak out of a misconfigured session.
+	auto checkSshFailure = [](const SshSession::Options &options, const QString &expectedDetail,
+							  const QString &label) -> QString {
+		SshSession session(options);
+		bool finished = false;
+		QObject::connect(&session, &TerminalSession::finished, [&finished]() { finished = true; });
+		session.start();
+		if (session.state() != TerminalSession::Failed) {
+			return QStringLiteral("%1: expected Failed state, got %2").arg(label).arg(int(session.state()));
+		}
+		if (!session.stateDetail().contains(expectedDetail)) {
+			return QStringLiteral("%1: stateDetail '%2' does not contain '%3'")
+				.arg(label, session.stateDetail(), expectedDetail);
+		}
+		if (!finished) {
+			return QStringLiteral("%1: finished() was not emitted").arg(label);
+		}
+		if (!session.isFinished()) {
+			return QStringLiteral("%1: isFinished() is false after Failed state").arg(label);
+		}
+		return QString();
+	};
+
+	auto checkSftpFailure = [](const SftpTransfer::Options &options, const QString &expectedDetail,
+							   const QString &label) -> QString {
+		SftpTransfer transfer(options);
+		bool finished = false;
+		QObject::connect(&transfer, &SftpTransfer::finished,
+						 [&finished](const QString &, bool, quint64) { finished = true; });
+		transfer.start();
+		if (transfer.state() != SftpTransfer::Failed) {
+			return QStringLiteral("%1: expected Failed state, got %2").arg(label).arg(int(transfer.state()));
+		}
+		if (!transfer.stateDetail().contains(expectedDetail)) {
+			return QStringLiteral("%1: stateDetail '%2' does not contain '%3'")
+				.arg(label, transfer.stateDetail(), expectedDetail);
+		}
+		if (!finished) {
+			return QStringLiteral("%1: finished() was not emitted").arg(label);
+		}
+		if (!transfer.isFinished()) {
+			return QStringLiteral("%1: isFinished() is false after Failed state").arg(label);
+		}
+		if (transfer.transferred() != 0) {
+			return QStringLiteral("%1: transferred() should be 0, got %2").arg(label).arg(transfer.transferred());
+		}
+		return QString();
+	};
+
+	SshSession::Options ssh;
+	ssh.host = QStringLiteral("example.invalid");
+	ssh.port = 0;
+	ssh.user = QStringLiteral("probe");
+	QString error = checkSshFailure(ssh, QStringLiteral("Invalid port: 0"), QStringLiteral("ssh port=0"));
+	if (!error.isEmpty()) {
+		return error;
+	}
+
+	ssh.port = 22;
+	ssh.connectTimeoutSeconds = -1;
+	error = checkSshFailure(ssh, QStringLiteral("Invalid connect timeout: -1"), QStringLiteral("ssh timeout=-1"));
+	if (!error.isEmpty()) {
+		return error;
+	}
+
+	ssh.connectTimeoutSeconds = 10;
+	ssh.host.clear();
+	error = checkSshFailure(ssh, QStringLiteral("No host configured."), QStringLiteral("ssh host empty"));
+	if (!error.isEmpty()) {
+		return error;
+	}
+
+	SftpTransfer::Options sftp;
+	sftp.host = QStringLiteral("example.invalid");
+	sftp.port = 0;
+	sftp.user = QStringLiteral("probe");
+	sftp.localPath = QStringLiteral("local.txt");
+	sftp.remotePath = QStringLiteral("/remote.txt");
+	error = checkSftpFailure(sftp, QStringLiteral("Invalid port: 0"), QStringLiteral("sftp port=0"));
+	if (!error.isEmpty()) {
+		return error;
+	}
+
+	sftp.port = 22;
+	sftp.connectTimeoutSeconds = -5;
+	error = checkSftpFailure(sftp, QStringLiteral("Invalid connect timeout: -5"), QStringLiteral("sftp timeout=-5"));
+	if (!error.isEmpty()) {
+		return error;
+	}
+
+	sftp.connectTimeoutSeconds = 10;
+	sftp.localPath.clear();
+	error = checkSftpFailure(sftp, QStringLiteral("No local file path configured."),
+							 QStringLiteral("sftp localPath empty"));
+	if (!error.isEmpty()) {
+		return error;
+	}
+
+	sftp.localPath = QStringLiteral("local.txt");
+	sftp.remotePath.clear();
+	error = checkSftpFailure(sftp, QStringLiteral("No remote path configured."),
+							 QStringLiteral("sftp remotePath empty"));
 	return error;
 }
 

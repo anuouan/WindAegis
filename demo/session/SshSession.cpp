@@ -823,6 +823,21 @@ void SshSession::start()
         emitFinished();
         return;
     }
+    if (m_options.port == 0) {
+        const QString detail = QStringLiteral("Invalid port: 0 (expected 1-65535).");
+        m_failure = detail;
+        setState(Failed, detail);
+        emitFinished();
+        return;
+    }
+    if (m_options.connectTimeoutSeconds < 0) {
+        const QString detail = QStringLiteral("Invalid connect timeout: %1 seconds (expected 0 or greater).")
+                                   .arg(m_options.connectTimeoutSeconds);
+        m_failure = detail;
+        setState(Failed, detail);
+        emitFinished();
+        return;
+    }
 
     QString knownHosts;
     QString error;
