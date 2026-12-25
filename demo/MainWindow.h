@@ -55,6 +55,7 @@ private slots:
     void onCopy();
     void onPaste();
     void onSelectAll();
+    void onFind();
     void onZoomIn();
     void onZoomOut();
     void onZoomReset();
@@ -128,6 +129,7 @@ private:
     QAction *m_actCopy = nullptr;
     QAction *m_actPaste = nullptr;
     QAction *m_actSelectAll = nullptr;
+    QAction *m_actFind = nullptr;
     QAction *m_actZoomIn = nullptr;
     QAction *m_actZoomOut = nullptr;
     QAction *m_actZoomReset = nullptr;

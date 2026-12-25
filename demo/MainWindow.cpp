@@ -67,6 +67,7 @@ const char kActQuit[] = "actQuit";
 const char kActTelnetInspector[] = "actTelnetInspector";
 const char kActCryptoUtilities[] = "actCryptoUtilities";
 const char kActWidgetsShowcase[] = "actWidgetsShowcase";
+const char kActFind[] = "actFind";
 const char kActAbout[] = "actAbout";
 
 QPlainTextEdit *createMonospaceOutput(QWidget *parent) {
@@ -326,6 +327,11 @@ void MainWindow::createActions() {
 	m_actSelectAll->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")));
 	connect(m_actSelectAll, &QAction::triggered, this, &MainWindow::onSelectAll);
 
+	m_actFind = new QAction(tr("Find…"), this);
+	m_actFind->setObjectName(QLatin1String(kActFind));
+	m_actFind->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
+	connect(m_actFind, &QAction::triggered, this, &MainWindow::onFind);
+
 	m_actClearScrollback = new QAction(tr("Clear Scrollback"), this);
 	connect(m_actClearScrollback, &QAction::triggered, this, &MainWindow::onClearScrollback);
 
@@ -398,6 +404,7 @@ void MainWindow::createMenus() {
 	editMenu->addAction(m_actCopy);
 	editMenu->addAction(m_actPaste);
 	editMenu->addAction(m_actSelectAll);
+	editMenu->addAction(m_actFind);
 	editMenu->addSeparator();
 	editMenu->addAction(m_actClearScrollback);
 	editMenu->addAction(m_actResetTerminal);
@@ -440,6 +447,7 @@ void MainWindow::createToolBar() {
 	toolbar->addSeparator();
 	toolbar->addAction(m_actCopy);
 	toolbar->addAction(m_actPaste);
+	toolbar->addAction(m_actFind);
 	toolbar->addSeparator();
 	toolbar->addAction(m_actZoomIn);
 	toolbar->addAction(m_actZoomOut);
@@ -530,6 +538,8 @@ void MainWindow::updateActions() {
 		m_actPaste->setEnabled(hasTab);
 	if (m_actSelectAll)
 		m_actSelectAll->setEnabled(hasTab);
+	if (m_actFind)
+		m_actFind->setEnabled(hasTab);
 	if (m_actZoomIn)
 		m_actZoomIn->setEnabled(hasTab);
 	if (m_actZoomOut)
@@ -969,6 +979,11 @@ void MainWindow::onPaste() {
 void MainWindow::onSelectAll() {
 	if (TerminalTab *tab = currentTerminalTab())
 		tab->view()->selectAll();
+}
+
+void MainWindow::onFind() {
+	if (TerminalTab *tab = currentTerminalTab())
+		tab->showFindBar();
 }
 
 void MainWindow::onZoomIn() {

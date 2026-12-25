@@ -6,6 +6,12 @@
 #include "session/TelnetSession.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 TerminalTab::TerminalTab(const ConnectionProfile &profile, QWidget *parent)
@@ -19,8 +25,66 @@ TerminalTab::TerminalTab(const ConnectionProfile &profile, QWidget *parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
+    m_findBar = new QWidget(this);
+    m_findBar->setObjectName(QStringLiteral("findBar"));
+    QHBoxLayout *findLayout = new QHBoxLayout(m_findBar);
+    findLayout->setContentsMargins(6, 3, 6, 3);
+    findLayout->setSpacing(4);
+
+    m_findEdit = new QLineEdit(m_findBar);
+    m_findEdit->setObjectName(QStringLiteral("findEdit"));
+    m_findEdit->setPlaceholderText(tr("Find in terminal"));
+    m_findEdit->setClearButtonEnabled(true);
+    m_findEdit->installEventFilter(this);
+
+    m_findCase = new QCheckBox(tr("Match case"), m_findBar);
+    m_findCase->setObjectName(QStringLiteral("findMatchCase"));
+
+    m_findStatus = new QLabel(m_findBar);
+    m_findStatus->setObjectName(QStringLiteral("findStatus"));
+
+    m_findPrev = new QToolButton(m_findBar);
+    m_findPrev->setObjectName(QStringLiteral("findPrevButton"));
+    m_findPrev->setText(tr("Prev"));
+    m_findPrev->setToolTip(tr("Previous match (Shift+Enter)"));
+    m_findPrev->setEnabled(false);
+
+    m_findNext = new QToolButton(m_findBar);
+    m_findNext->setObjectName(QStringLiteral("findNextButton"));
+    m_findNext->setText(tr("Next"));
+    m_findNext->setToolTip(tr("Next match (Enter)"));
+    m_findNext->setEnabled(false);
+
+    m_findClose = new QToolButton(m_findBar);
+    m_findClose->setObjectName(QStringLiteral("findCloseButton"));
+    m_findClose->setText(tr("Close"));
+    m_findClose->setToolTip(tr("Close find bar (Esc)"));
+
+    findLayout->addWidget(m_findEdit, 1);
+    findLayout->addWidget(m_findCase);
+    findLayout->addWidget(m_findStatus);
+    findLayout->addWidget(m_findPrev);
+    findLayout->addWidget(m_findNext);
+    findLayout->addWidget(m_findClose);
+    m_findBar->hide();
+    layout->addWidget(m_findBar);
+
     m_view = new TerminalView(this);
-    layout->addWidget(m_view);
+    layout->addWidget(m_view, 1);
+
+    connect(m_findEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        m_view->setSearchQuery(text, m_findCase->isChecked());
+    });
+    connect(m_findCase, &QCheckBox::toggled, this, [this](bool checked) {
+        m_view->setSearchQuery(m_findEdit->text(), checked);
+    });
+    connect(m_findPrev, &QToolButton::clicked, m_view, &TerminalView::findPrevious);
+    connect(m_findNext, &QToolButton::clicked, m_view, &TerminalView::findNext);
+    connect(m_findClose, &QToolButton::clicked, this, &TerminalTab::hideFindBar);
+    connect(m_view, &TerminalView::searchResultsChanged, this, [this](int, int) {
+        updateFindStatus();
+    });
+    connect(m_view, &TerminalView::findRequested, this, &TerminalTab::showFindBar);
 
     connect(m_view, &TerminalView::dataWritten, this, [this](const QByteArray &data) {
         if (m_session && m_session->isConnected())
@@ -242,4 +306,73 @@ void TerminalTab::onBell()
 {
     QApplication::beep();
     emit bell();
+}
+
+bool TerminalTab::isFindBarVisible() const
+{
+    return m_findBar && m_findBar->isVisible();
+}
+
+void TerminalTab::showFindBar()
+{
+    if (!m_findBar)
+        return;
+    m_findBar->show();
+    if (!m_findEdit->text().isEmpty()) {
+        if (m_findEdit->text() != m_view->searchQuery()
+            || m_findCase->isChecked() != m_view->isSearchCaseSensitive()) {
+            m_view->setSearchQuery(m_findEdit->text(), m_findCase->isChecked());
+        }
+    }
+    updateFindStatus();
+    m_findEdit->setFocus(Qt::ShortcutFocusReason);
+    m_findEdit->selectAll();
+}
+
+void TerminalTab::hideFindBar()
+{
+    if (!m_findBar)
+        return;
+    const bool wasVisible = m_findBar->isVisible();
+    m_findBar->hide();
+    m_view->clearSearch();
+    updateFindStatus();
+    if (wasVisible)
+        m_view->focusTerminal();
+}
+
+void TerminalTab::updateFindStatus()
+{
+    if (!m_findStatus || !m_view || !m_findEdit || !m_findPrev || !m_findNext)
+        return;
+    const int total = m_view->searchMatchCount();
+    const int current = m_view->currentSearchMatch();
+    if (m_findEdit->text().isEmpty()) {
+        m_findStatus->clear();
+    } else if (total == 0) {
+        m_findStatus->setText(tr("No results"));
+    } else {
+        m_findStatus->setText(tr("%1 of %2").arg(current + 1).arg(total));
+    }
+    m_findPrev->setEnabled(total > 0);
+    m_findNext->setEnabled(total > 0);
+}
+
+bool TerminalTab::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_findEdit && event->type() == QEvent::KeyPress) {
+        QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event);
+        if (keyEvent->key() == Qt::Key_Escape) {
+            hideFindBar();
+            return true;
+        }
+        if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) {
+            if (keyEvent->modifiers() & Qt::ShiftModifier)
+                m_view->findPrevious();
+            else
+                m_view->findNext();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }

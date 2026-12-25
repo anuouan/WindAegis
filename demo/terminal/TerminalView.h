@@ -8,6 +8,7 @@
 #include <QPoint>
 #include <QString>
 #include <QTimer>
+#include <QVector>
 #include <QWidget>
 
 class QContextMenuEvent;
@@ -37,7 +38,24 @@ public:
     QString selectedText() const;
     bool hasSelection() const { return m_hasSelection; }
 
+    struct SearchMatch {
+        int line = 0;
+        int startColumn = 0;
+        int endColumn = 0;
+    };
+
+    QString searchQuery() const { return m_searchQuery; }
+    bool isSearchCaseSensitive() const { return m_searchCaseSensitive; }
+    int searchMatchCount() const { return m_searchMatches.size(); }
+    /// Index of the active match within searchMatchCount(), or -1 when none.
+    int currentSearchMatch() const { return m_currentSearchIndex; }
+    const SearchMatch &searchMatchAt(int index) const { return m_searchMatches.at(index); }
+    void setSearchQuery(const QString &query, bool caseSensitive);
+    void clearSearch();
+
 public slots:
+    void findNext();
+    void findPrevious();
     void copySelection();
     void pasteClipboard();
     void selectAll();
@@ -51,6 +69,8 @@ signals:
     void titleChanged(const QString &title);
     void sizeInCharsChanged(int rows, int columns);
     void bell();
+    void searchResultsChanged(int currentIndex, int totalCount);
+    void findRequested();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -76,6 +96,8 @@ private:
     void onEmulatorChanged();
     void scheduleRepaint();
     void onRepaintTimeout();
+    void recomputeSearch(bool preferViewport);
+    void scrollToSearchMatch(int index);
 
     void drawLine(QPainter &p, int unifiedIndex, int screenRow);
     QColor resolveColor(quint32 color, bool foreground, bool bold, const QColor &background) const;
@@ -120,4 +142,10 @@ private:
 
     // IME preedit.
     QString m_preedit;
+
+    // Incremental search over scrollback and screen.
+    QString m_searchQuery;
+    bool m_searchCaseSensitive = false;
+    QVector<SearchMatch> m_searchMatches;
+    int m_currentSearchIndex = -1;
 };

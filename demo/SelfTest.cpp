@@ -927,6 +927,110 @@ QString SelfTest::checkTerminalView() {
 		return QStringLiteral("resetTerminal() did not reset the emulator state");
 	}
 
+	// Find / search.
+	view.clearScrollback();
+	view.resetTerminal();
+	view.emulator()->feed(QByteArrayLiteral("alpha needle beta\r\nno match here\r\nNEEDLE upper\r\nneedle needle end"));
+	view.setSearchQuery(QStringLiteral("needle"), false);
+	if (view.searchMatchCount() != 4) {
+		return QStringLiteral("case-insensitive search found %1 matches, expected 4").arg(view.searchMatchCount());
+	}
+	if (view.currentSearchMatch() != 0) {
+		return QStringLiteral("initial search match is %1, expected 0").arg(view.currentSearchMatch());
+	}
+	if (view.searchMatchAt(0).line != 0 || view.searchMatchAt(0).startColumn != 6
+		|| view.searchMatchAt(0).endColumn != 11) {
+		return QStringLiteral("first match at line %1 columns %2..%3, expected line 0 columns 6..11")
+			.arg(view.searchMatchAt(0).line)
+			.arg(view.searchMatchAt(0).startColumn)
+			.arg(view.searchMatchAt(0).endColumn);
+	}
+	view.findNext();
+	if (view.currentSearchMatch() != 1)
+		return QStringLiteral("findNext() gave %1, expected 1").arg(view.currentSearchMatch());
+	view.findNext();
+	if (view.currentSearchMatch() != 2)
+		return QStringLiteral("findNext() gave %1, expected 2").arg(view.currentSearchMatch());
+	view.findPrevious();
+	if (view.currentSearchMatch() != 1)
+		return QStringLiteral("findPrevious() gave %1, expected 1").arg(view.currentSearchMatch());
+	view.findPrevious();
+	if (view.currentSearchMatch() != 0)
+		return QStringLiteral("findPrevious() gave %1, expected 0").arg(view.currentSearchMatch());
+	view.findPrevious();
+	if (view.currentSearchMatch() != 3)
+		return QStringLiteral("findPrevious() wrap gave %1, expected 3").arg(view.currentSearchMatch());
+	view.findNext();
+	if (view.currentSearchMatch() != 0)
+		return QStringLiteral("findNext() wrap gave %1, expected 0").arg(view.currentSearchMatch());
+	QCoreApplication::processEvents();
+
+	view.setSearchQuery(QStringLiteral("needle"), true);
+	if (view.searchMatchCount() != 3) {
+		return QStringLiteral("case-sensitive search found %1 matches, expected 3").arg(view.searchMatchCount());
+	}
+	view.setSearchQuery(QStringLiteral("NEEDLE"), true);
+	if (view.searchMatchCount() != 1) {
+		return QStringLiteral("case-sensitive upper search found %1 matches, expected 1").arg(view.searchMatchCount());
+	}
+	view.setSearchQuery(QStringLiteral("not-there"), false);
+	if (view.searchMatchCount() != 0 || view.currentSearchMatch() != -1) {
+		return QStringLiteral("unmatched search gave count %1 index %2")
+			.arg(view.searchMatchCount())
+			.arg(view.currentSearchMatch());
+	}
+	view.findNext();
+	if (view.currentSearchMatch() != -1)
+		return QStringLiteral("findNext() with no matches changed index to %1").arg(view.currentSearchMatch());
+	view.clearSearch();
+	if (!view.searchQuery().isEmpty() || view.searchMatchCount() != 0 || view.currentSearchMatch() != -1) {
+		return QStringLiteral("clearSearch() left search state behind");
+	}
+
+	// Searching in scrollback and scrolling the current match into view.
+	view.resetTerminal();
+	view.clearScrollback();
+	for (int i = 0; i < 40; ++i)
+		view.emulator()->feed(QStringLiteral("history %1 needle\r\n").arg(i));
+	const int historySize = view.emulator()->historySize();
+	if (historySize <= 0)
+		return QStringLiteral("expected scrollback history before searching");
+	view.setSearchQuery(QStringLiteral("needle"), true);
+	if (view.searchMatchCount() != 40) {
+		return QStringLiteral("history search found %1 matches, expected 40").arg(view.searchMatchCount());
+	}
+	QScrollBar *scrollBar = view.findChild<QScrollBar *>();
+	if (!scrollBar)
+		return QStringLiteral("terminal view has no scroll bar");
+	bool sawHistoryMatch = false;
+	for (int i = 0; i < view.searchMatchCount(); ++i) {
+		view.findNext();
+		const int matchLine = view.searchMatchAt(view.currentSearchMatch()).line;
+		if (matchLine < historySize) {
+			sawHistoryMatch = true;
+			if (scrollBar->value() <= 0) {
+				return QStringLiteral("scrolling to history match on line %1 left scroll bar at %2")
+					.arg(matchLine)
+					.arg(scrollBar->value());
+			}
+			const int firstVisible = historySize - scrollBar->value();
+			const int rows = view.emulator()->rows();
+			if (matchLine < firstVisible || matchLine >= firstVisible + rows) {
+				return QStringLiteral("history match line %1 is outside visible range %2..%3")
+					.arg(matchLine)
+					.arg(firstVisible)
+					.arg(firstVisible + rows - 1);
+			}
+			break;
+		}
+	}
+	if (!sawHistoryMatch)
+		return QStringLiteral("findNext() never selected a scrollback match");
+	view.clearSearch();
+	view.findNext();
+	if (view.currentSearchMatch() != -1)
+		return QStringLiteral("findNext() after clearSearch() changed index");
+
 	view.hide();
 	return QString();
 }

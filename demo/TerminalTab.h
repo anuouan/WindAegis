@@ -6,6 +6,11 @@
 
 #include <QWidget>
 
+class QCheckBox;
+class QLabel;
+class QLineEdit;
+class QToolButton;
+class QWidget;
 class TerminalView;
 
 /// One terminal tab: a TerminalView wired to a live TerminalSession.
@@ -36,6 +41,10 @@ public:
     void stopSession();
     bool hasCredentials() const { return m_hasCredentials; }
 
+    void showFindBar();
+    void hideFindBar();
+    bool isFindBarVisible() const;
+
 signals:
     void titleChanged(const QString &title);
     void stateChanged(TerminalSession::State state, const QString &detail);
@@ -52,12 +61,23 @@ private slots:
     void onViewSizeChanged(int rows, int columns);
     void onBell();
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     void destroySession();
     void updateTitle();
+    void updateFindStatus();
 
     ConnectionProfile m_profile;
     TerminalView *m_view = nullptr;
+    QWidget *m_findBar = nullptr;
+    QLineEdit *m_findEdit = nullptr;
+    QCheckBox *m_findCase = nullptr;
+    QLabel *m_findStatus = nullptr;
+    QToolButton *m_findPrev = nullptr;
+    QToolButton *m_findNext = nullptr;
+    QToolButton *m_findClose = nullptr;
     TerminalSession *m_session = nullptr;
     ConnectionCredentials m_credentials;
     bool m_hasCredentials = false;
