@@ -119,6 +119,9 @@ public:
     QString endpoint() const override;
 
     static QString libsshVersion();
+    /// Initializes libssh once for the lifetime of the process. Returns false
+    /// when libssh initialization failed. Safe to call from any thread.
+    static bool ensureLibsshInitialized();
 
 public slots:
     void start() override;

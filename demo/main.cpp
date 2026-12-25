@@ -12,6 +12,7 @@
 #include "MainWindow.h"
 #include "PerformanceMonitor.h"
 #include "SelfTest.h"
+#include "SshSession.h"
 
 namespace {
 
@@ -136,6 +137,13 @@ int main(int argc, char *argv[]) {
 			   .arg(Log::currentFilePath().isEmpty() ? QStringLiteral("disabled") : Log::currentFilePath(),
 					Log::levelName(Log::currentLevel()),
 					Log::consoleEnabled() ? QStringLiteral("on") : QStringLiteral("off"));
+
+	// Initialize libssh once for the lifetime of the process. SshSession also
+	// calls this lazily, so the explicit call here simply makes startup and any
+	// initialization failure visible before the first session is created.
+	// There is no matching ssh_finalize(): libssh's own static destructor tears
+	// the library down at process exit after all sessions are gone.
+	SshSession::ensureLibsshInitialized();
 
 	if (parser.isSet(selfTestOption)) {
 		QTextStream out(stdout);

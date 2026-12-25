@@ -8,6 +8,8 @@
 
 #include <libssh/libssh.h>
 
+#include <mutex>
+
 // libssh 0.11.5 does not export ssh_send_keepalive() from the static library
 // build, but ssh_global_request() is exported and is what the keepalive helper
 // uses internally. Declare it here rather than including libssh's internal
@@ -143,8 +145,7 @@ void SshSessionWorker::run()
         finish(message, false);
     };
 
-    if (ssh_init() != SSH_OK) {
-        qWarning(lcSession()).noquote() << "libssh initialization failed";
+    if (!SshSession::ensureLibsshInitialized()) {
         failNow(QStringLiteral("Failed to initialize libssh."));
         return;
     }
@@ -208,7 +209,6 @@ void SshSessionWorker::run()
         ssh_session session = ssh_new();
         if (session == nullptr) {
             qWarning(lcSession()).noquote() << "ssh_new failed";
-            ssh_finalize();
             failNow(QStringLiteral("Failed to allocate an SSH session."));
             return;
         }
@@ -270,7 +270,6 @@ void SshSessionWorker::run()
                                         .arg(fromSshString(ssh_get_error(session)));
             qWarning(lcSession()).noquote() << "ssh options rejected:" << message;
             cleanup(nullptr, false);
-            ssh_finalize();
             failNow(message);
             return;
         }
@@ -286,7 +285,6 @@ void SshSessionWorker::run()
                 scheduleReconnectAfterLoss(message);
                 continue;
             }
-            ssh_finalize();
             if (m_stop.load()) {
                 emit failed(QStringLiteral("Connection cancelled."));
                 finish(QStringLiteral("Disconnected"), false);
@@ -369,21 +367,18 @@ void SshSessionWorker::run()
 
         if (hostKeyCancelled) {
             cleanup(nullptr, false);
-            ssh_finalize();
             emit failed(QStringLiteral("Connection cancelled."));
             finish(QStringLiteral("Disconnected"), false);
             return;
         }
         if (hostKeyRejected || !hostKeyFailure.isEmpty()) {
             cleanup(nullptr, false);
-            ssh_finalize();
             failNow(hostKeyFailure);
             return;
         }
 
         if (m_stop.load()) {
             cleanup(nullptr, false);
-            ssh_finalize();
             emit failed(QStringLiteral("Connection cancelled."));
             finish(QStringLiteral("Disconnected"), false);
             return;
@@ -455,14 +450,12 @@ void SshSessionWorker::run()
         }
         if (authCancelled) {
             cleanup(nullptr, false);
-            ssh_finalize();
             emit failed(QStringLiteral("Connection cancelled."));
             finish(QStringLiteral("Disconnected"), false);
             return;
         }
         if (authPermanentFailure) {
             cleanup(nullptr, false);
-            ssh_finalize();
             emit failed(authFailure);
             finish(authFailure, false);
             return;
@@ -482,7 +475,6 @@ void SshSessionWorker::run()
                 scheduleReconnectAfterLoss(message);
                 continue;
             }
-            ssh_finalize();
             if (m_stop.load()) {
                 emit failed(QStringLiteral("Connection cancelled."));
                 finish(QStringLiteral("Disconnected"), false);
@@ -515,7 +507,6 @@ void SshSessionWorker::run()
                 scheduleReconnectAfterLoss(channelFailure);
                 continue;
             }
-            ssh_finalize();
             if (m_stop.load()) {
                 emit failed(QStringLiteral("Connection cancelled."));
                 finish(QStringLiteral("Disconnected"), false);
@@ -707,7 +698,6 @@ void SshSessionWorker::run()
 
         if (stopped) {
             cleanup(channel, true);
-            ssh_finalize();
             finish(QStringLiteral("Disconnected"), true);
             return;
         }
@@ -731,7 +721,6 @@ void SshSessionWorker::run()
                 scheduleReconnectAfterLoss(message);
                 continue;
             }
-            ssh_finalize();
             emit failed(message);
             finish(message, false);
             return;
@@ -740,7 +729,6 @@ void SshSessionWorker::run()
         // Clean remote close: eof/closed on a healthy session.
         cleanup(channel, false);
         channel = nullptr;
-        ssh_finalize();
         if (remoteClosed)
             finish(QStringLiteral("Connection closed by remote host"), true);
         else
@@ -749,7 +737,6 @@ void SshSessionWorker::run()
     }
 
     // stop was requested before/during the attempt loop.
-    ssh_finalize();
     finish(QStringLiteral("Disconnected"), true);
 }
 
@@ -783,6 +770,27 @@ QString SshSession::endpoint() const
 QString SshSession::libsshVersion()
 {
     return SshSessionWorker::libsshVersion();
+}
+
+bool SshSession::ensureLibsshInitialized()
+{
+    // ssh_init()/ssh_finalize() maintain a global reference counter inside
+    // libssh. Pairing them per worker means a worker that does not reach its
+    // finalize (for example while being torn down) skews that counter relative
+    // to other live sessions. Initialize once for the process instead and let
+    // libssh's own static destructor tear the library down at process exit.
+    static std::once_flag once;
+    static int result = SSH_ERROR;
+    std::call_once(once, []() {
+        result = ssh_init();
+        if (result == SSH_OK) {
+            qInfo(lcSession()).noquote() << "libssh initialized:"
+                                         << fromSshString(ssh_version(0));
+        } else {
+            qWarning(lcSession()).noquote() << "libssh initialization failed";
+        }
+    });
+    return result == SSH_OK;
 }
 
 bool SshSession::resolveKnownHosts(QString *path, QString *error)
@@ -1031,17 +1039,47 @@ void SshSession::destroySession()
         }
         m_worker->requestStop();
     }
-    if (m_thread) {
-        disconnect(m_thread, nullptr, this, nullptr);
-        m_thread->quit();
-        if (!m_thread->wait(12000)) {
-            m_thread->terminate();
-            m_thread->wait(1000);
-        }
-        if (m_worker)
-            delete m_worker.data();
-        delete m_thread;
-        m_thread = nullptr;
-        m_worker = nullptr;
+    if (!m_thread)
+        return;
+
+    QThread *thread = m_thread;
+    QPointer<SshSessionWorker> worker = m_worker;
+    m_thread = nullptr;
+    m_worker = nullptr;
+
+    disconnect(thread, nullptr, this, nullptr);
+    if (worker)
+        disconnect(worker.data(), nullptr, this, nullptr);
+
+    thread->quit();
+    // The worker polls m_stop every <=30 ms in its I/O loop and every 50 ms
+    // while waiting out a reconnect backoff. The one blocking call that can
+    // outlast that is ssh_connect(), bounded by connectTimeoutSeconds.
+    const int connectTimeoutSeconds = m_options.connectTimeoutSeconds > 0
+                                          ? m_options.connectTimeoutSeconds
+                                          : kDefaultConnectTimeoutSeconds;
+    const int joinTimeoutMs = qMax(12000, (connectTimeoutSeconds + 5) * 1000);
+    if (thread->wait(joinTimeoutMs)) {
+        // The worker thread has ended. Tear down the worker and thread from
+        // this thread: nothing can touch them any more. The QPointer is null
+        // if the worker's deleteLater already ran.
+        if (worker)
+            delete worker.data();
+        delete thread;
+        return;
     }
+
+    // A worker stuck inside libssh (for example a blocking connect or a
+    // stalled send) must not be killed with QThread::terminate(): doing so can
+    // leave libssh/mbedTLS mutexes locked or its global state corrupt. Leave
+    // the thread to finish on its own (requestStop() is already set) and
+    // reclaim both objects once it actually ends.
+    qWarning(lcSession()).noquote()
+        << "ssh worker thread did not stop within" << joinTimeoutMs
+        << "ms; detaching it to finish in the background";
+    connect(thread, &QThread::finished, thread, [thread, worker]() {
+        if (worker)
+            delete worker.data();
+        thread->deleteLater();
+    });
 }

@@ -493,7 +493,7 @@ QString SelfTest::checkRegex() {
 }
 
 QString SelfTest::checkLibssh() {
-	if (ssh_init() != SSH_OK) {
+	if (!SshSession::ensureLibsshInitialized()) {
 		return QStringLiteral("ssh_init() failed");
 	}
 
@@ -553,7 +553,6 @@ QString SelfTest::checkLibssh() {
 	if (session != nullptr) {
 		ssh_free(session);
 	}
-	ssh_finalize();
 	return failure;
 }
 
