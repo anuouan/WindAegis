@@ -31,6 +31,14 @@ public:
         QString termType = QStringLiteral("xterm-256color");
         int rows = 24;
         int columns = 80;
+        /// Sends an SSH global keepalive request after this many idle milliseconds.
+        /// Values <= 0 disable keepalives (and dead-peer detection).
+        int keepaliveIntervalMs = 30000;
+        /// Reconnects automatically after a transport loss once the session connected.
+        bool autoReconnect = true;
+        int reconnectInitialDelayMs = 1000;
+        int reconnectMaxDelayMs = 30000;
+        int connectTimeoutSeconds = 10;
     };
 
     explicit SshSessionWorker(const Options &options, QObject *parent = nullptr);
@@ -55,6 +63,8 @@ signals:
     void failed(const QString &message);
     void hostKeyQuestion(quint64 requestId, int status, const QString &fingerprint,
                          const QString &keyType, bool canRemember);
+    /// Emitted when an established connection is lost and a reconnect is scheduled.
+    void reconnecting(const QString &message);
     void finished(const QString &detail, bool success);
 
 private:
@@ -95,6 +105,11 @@ public:
         QString termType = QStringLiteral("xterm-256color");
         int rows = 24;
         int columns = 80;
+        int keepaliveIntervalMs = 30000;
+        bool autoReconnect = true;
+        int reconnectInitialDelayMs = 1000;
+        int reconnectMaxDelayMs = 30000;
+        int connectTimeoutSeconds = 10;
     };
 
     explicit SshSession(const Options &options, QObject *parent = nullptr);
@@ -119,6 +134,7 @@ signals:
 
 private slots:
     void onWorkerConnected(const QString &message);
+    void onWorkerReconnecting(const QString &message);
     void onWorkerFailed(const QString &message);
     void onWorkerFinished(const QString &detail, bool success);
     void onWorkerHostKeyQuestion(quint64 requestId, int status, const QString &fingerprint,

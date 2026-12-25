@@ -1679,6 +1679,28 @@ int SelfTest::runSshProbe(QTextStream *out) {
 	options.rows = 24;
 	options.columns = 80;
 
+	// Optional test knobs (defaults are unchanged from the production options).
+	const QString keepaliveEnv = qEnvironmentVariable("WT_PROBE_KEEPALIVE_MS");
+	if (!keepaliveEnv.isEmpty()) {
+		options.keepaliveIntervalMs = keepaliveEnv.toInt();
+	}
+	const QString reconnectEnv = qEnvironmentVariable("WT_PROBE_AUTO_RECONNECT").toLower();
+	if (!reconnectEnv.isEmpty()) {
+		options.autoReconnect = !(reconnectEnv == QLatin1String("0")
+								  || reconnectEnv == QLatin1String("false")
+								  || reconnectEnv == QLatin1String("no"));
+	}
+	const int reconnectDelay = qEnvironmentVariableIntValue("WT_PROBE_RECONNECT_DELAY_MS");
+	if (reconnectDelay > 0) {
+		options.reconnectInitialDelayMs = reconnectDelay;
+		const int reconnectMax = qEnvironmentVariableIntValue("WT_PROBE_RECONNECT_MAX_DELAY_MS");
+		options.reconnectMaxDelayMs = reconnectMax > 0 ? reconnectMax : options.reconnectMaxDelayMs;
+	}
+	const int connectTimeout = qEnvironmentVariableIntValue("WT_PROBE_CONNECT_TIMEOUT_S");
+	if (connectTimeout > 0) {
+		options.connectTimeoutSeconds = connectTimeout;
+	}
+
 	*out << "SSH probe: " << user << '@' << host << ':' << port
 		 << (keyPath.isEmpty() ? QStringLiteral(" (password)") : QStringLiteral(" (private key)"))
 		 << (expectFail ? QStringLiteral(" [expect failure]") : QString()) << '\n';
@@ -1756,7 +1778,46 @@ int SelfTest::runSshProbe(QTextStream *out) {
 	const bool sawMarker = waitUntil([&]() {
 		return emulator.fullText().contains(marker) || session.isFinished();
 	}, 20000);
-	const bool ok = sawMarker && emulator.fullText().contains(marker);
+	bool ok = sawMarker && emulator.fullText().contains(marker);
+
+	// Optional idle dwell: keeps the session open (without sending input) to
+	// exercise keepalives and dead-peer detection/reconnect.
+	const int idleMs = qEnvironmentVariableIntValue("WT_PROBE_IDLE_MS");
+	const bool expectIdleEnd = qEnvironmentVariableIntValue("WT_PROBE_EXPECT_END_DURING_IDLE") == 1;
+	if (expectIdleEnd && !ok && session.isFinished() && session.state() == TerminalSession::Failed) {
+		// The dead peer never answered the first command; the session detected
+		// the timeout and failed as expected.
+		ok = true;
+		*out << "session failed as expected: state=" << int(session.state())
+			 << " detail='" << session.stateDetail() << "'\n";
+	}
+	if (idleMs > 0 && !session.isFinished()) {
+		*out << "idling for " << idleMs << " ms\n";
+		out->flush();
+		waitUntil([&]() { return session.isFinished(); }, idleMs, 20);
+		if (session.isFinished()) {
+			*out << "session ended during idle: state=" << int(session.state())
+				 << " detail='" << session.stateDetail() << "'\n";
+			if (expectIdleEnd) {
+				ok = session.state() == TerminalSession::Failed;
+			}
+		} else {
+			// After the idle interval (keepalives/reconnects), send the command
+			// again to confirm the session is still usable. Compare against the
+			// count seen before the idle so a reconnect that dropped the first
+			// command's reply does not fail the probe.
+			const int beforeCount = emulator.fullText().count(marker);
+			session.write(command.toUtf8() + '\n');
+			const bool sawAgain = waitUntil([&]() {
+				return emulator.fullText().count(marker) > beforeCount || session.isFinished();
+			}, 20000);
+			const int afterCount = emulator.fullText().count(marker);
+			ok = sawAgain && afterCount > beforeCount;
+			*out << "post-idle marker count=" << afterCount << " (before=" << beforeCount << ")"
+				 << " state=" << int(session.state())
+				 << " detail='" << session.stateDetail() << "'\n";
+		}
+	}
 
 	*out << (ok ? "SSH PROBE RESULT: OK\n" : "SSH PROBE RESULT: NO MARKER\n");
 	dumpScreen();
