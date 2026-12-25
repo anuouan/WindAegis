@@ -144,6 +144,8 @@ add_executable(windterm_demo
     demo/ConnectionProfile.h
     demo/ConnectionStore.cpp
     demo/ConnectionStore.h
+    demo/CrashHandler.cpp
+    demo/CrashHandler.h
     demo/Logging.cpp
     demo/Logging.h
     demo/MainWindow.cpp

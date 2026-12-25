@@ -8,6 +8,7 @@
 
 #include <cstring>
 
+#include "CrashHandler.h"
 #include "Logging.h"
 #include "MainWindow.h"
 #include "PerformanceMonitor.h"
@@ -32,7 +33,7 @@ int main(int argc, char *argv[]) {
 	// Headless modes; QT_QPA_PLATFORM must be set before QApplication is
 	// constructed, so inspect the raw arguments first.
 	if (hasArgument(argc, argv, "--self-test") || hasArgument(argc, argv, "--ssh-probe")
-		|| hasArgument(argc, argv, "--sftp-probe")) {
+		|| hasArgument(argc, argv, "--sftp-probe") || hasArgument(argc, argv, "--crash-probe")) {
 		qputenv("QT_QPA_PLATFORM", "offscreen");
 	}
 
@@ -84,6 +85,11 @@ int main(int argc, char *argv[]) {
 		QStringLiteral("Performance heartbeat interval in milliseconds (default: 5000, minimum: 100)."),
 		QStringLiteral("ms")
 	);
+	const QCommandLineOption crashProbeOption(
+		QStringLiteral("crash-probe"),
+		QStringLiteral("Deliberately raise an access violation after startup to verify the crash "
+					   "dump handler (diagnostic; the process terminates).")
+	);
 	parser.addOption(selfTestOption);
 	parser.addOption(sshProbeOption);
 	parser.addOption(sftpProbeOption);
@@ -92,6 +98,7 @@ int main(int argc, char *argv[]) {
 	parser.addOption(logLevelOption);
 	parser.addOption(noConsoleLogOption);
 	parser.addOption(perfIntervalOption);
+	parser.addOption(crashProbeOption);
 	parser.process(app);
 
 	Log::Options logOptions;
@@ -133,6 +140,7 @@ int main(int argc, char *argv[]) {
 	Log::init(logOptions);
 	for (const QString &warning : deferredWarnings)
 		qWarning(lcApp()).noquote() << warning;
+	CrashHandler::install(QString(), Log::currentFilePath());
 	qInfo(lcApp()).noquote()
 		<< QStringLiteral("application starting: %1 %2, Qt %3, %4, pid=%5")
 			   .arg(QCoreApplication::applicationName(), QCoreApplication::applicationVersion(),
@@ -143,6 +151,9 @@ int main(int argc, char *argv[]) {
 			   .arg(Log::currentFilePath().isEmpty() ? QStringLiteral("disabled") : Log::currentFilePath(),
 					Log::levelName(Log::currentLevel()),
 					Log::consoleEnabled() ? QStringLiteral("on") : QStringLiteral("off"));
+	qInfo(lcApp()).noquote()
+		<< QStringLiteral("crash handler installed: dump directory='%1'")
+			   .arg(QDir::toNativeSeparators(CrashHandler::defaultDumpDirectory()));
 
 	// Initialize libssh once for the lifetime of the process. SshSession also
 	// calls this lazily, so the explicit call here simply makes startup and any
@@ -177,6 +188,16 @@ int main(int argc, char *argv[]) {
 		qInfo(lcApp()).noquote() << QStringLiteral("sftp-probe finished: rc=%1").arg(rc);
 		Log::shutdown();
 		return rc;
+	}
+
+	if (parser.isSet(crashProbeOption)) {
+		// Diagnostic: trigger a genuine access violation so the installed
+		// unhandled exception filter writes a minidump and a crash summary.
+		qInfo(lcApp()).noquote() << QStringLiteral("crash-probe: raising access violation");
+		Log::flush();
+		volatile int *invalid = reinterpret_cast<volatile int *>(static_cast<quintptr>(0x1));
+		*invalid = 1;
+		return 3;
 	}
 
 	MainWindow window(nullptr, perfInterval);
