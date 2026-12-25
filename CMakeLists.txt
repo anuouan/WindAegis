@@ -222,6 +222,12 @@ if(WIN32)
                         --no-system-d3d-compiler
                         --no-opengl-sw
                         "$<TARGET_FILE:windterm_demo>"
+                # Qt's built-in font database looks for lib/fonts next to the
+                # executable and warns on every font query when it is missing.
+                # Fonts are resolved from the OS on Windows, so an empty
+                # directory is enough to keep the logs quiet.
+                COMMAND "${CMAKE_COMMAND}" -E make_directory
+                        "$<TARGET_FILE_DIR:windterm_demo>/lib/fonts"
                 COMMENT "Deploying Qt runtime for windterm_demo")
         else()
             # windeployqt is not part of every Qt installation (it is a
@@ -242,6 +248,7 @@ if(WIN32)
                 COMMAND "${CMAKE_COMMAND}" -E make_directory
                         "$<TARGET_FILE_DIR:windterm_demo>/platforms"
                         "$<TARGET_FILE_DIR:windterm_demo>/styles"
+                        "$<TARGET_FILE_DIR:windterm_demo>/lib/fonts"
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                         ${_wt_runtime_dlls}
                         "$<TARGET_FILE_DIR:windterm_demo>"
