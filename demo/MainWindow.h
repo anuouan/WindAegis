@@ -20,6 +20,7 @@ class QTimer;
 class QWidget;
 
 class ConnectionStore;
+class PerformanceMonitor;
 class PopupWidget;
 class ScrollBar;
 class TerminalTab;
@@ -28,7 +29,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget *parent = nullptr);
+    explicit MainWindow(QWidget *parent = nullptr, int perfHeartbeatMs = 5000);
     ~MainWindow() override;
 
 public slots:
@@ -90,6 +91,7 @@ private:
                              const QString &keyType, const QString &host, quint16 port,
                              bool canRemember);
     void shutdownSessions();
+    QString sessionSummary() const;
     void openDiagnosticsTab(QWidget *page, const QString &title, QPointer<QWidget> *slot);
     void forgetDiagnosticsTab(QWidget *page);
 
@@ -104,6 +106,7 @@ private:
     void showWidgetsPopup();
 
     ConnectionStore *m_store = nullptr;
+    PerformanceMonitor *m_perf = nullptr;
 
     QSplitter *m_splitter = nullptr;
     QWidget *m_sidebar = nullptr;

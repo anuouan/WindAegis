@@ -4,6 +4,7 @@
 #include "session/SshSession.h"
 #include "session/TerminalSession.h"
 
+#include <QElapsedTimer>
 #include <QWidget>
 
 class QCheckBox;
@@ -86,4 +87,5 @@ private:
     QString m_customTitle;
     TerminalSession::State m_state = TerminalSession::Idle;
     QString m_stateDetail;
+    QElapsedTimer m_connectTimer;
 };

@@ -2,6 +2,8 @@
 
 #include "ConnectionDialog.h"
 #include "ConnectionStore.h"
+#include "Logging.h"
+#include "PerformanceMonitor.h"
 #include "TerminalTab.h"
 #include "session/TerminalSession.h"
 #include "terminal/TerminalEmulator.h"
@@ -97,7 +99,7 @@ QString telnetStateName(TelnetOptionState state) {
 
 } // namespace
 
-MainWindow::MainWindow(QWidget *parent)
+MainWindow::MainWindow(QWidget *parent, int perfHeartbeatMs)
 	: QMainWindow(parent) {
 	setObjectName(QStringLiteral("mainWindow"));
 	setWindowTitle(QStringLiteral("WindTerm Terminal (Qt %1, libssh %2)")
@@ -161,8 +163,11 @@ MainWindow::MainWindow(QWidget *parent)
 	QString loadError;
 	const bool loaded = m_store->load(&loadError);
 	rebuildConnectionList();
-	if (!loaded && !loadError.isEmpty())
+	if (!loaded && !loadError.isEmpty()) {
 		statusBar()->showMessage(loadError, 8000);
+		qWarning(lcApp()).noquote()
+			<< QStringLiteral("failed to load saved connections: %1").arg(loadError);
+	}
 
 	// Restore window layout.
 	{
@@ -182,10 +187,63 @@ MainWindow::MainWindow(QWidget *parent)
 
 	updateStatus();
 	updateActions();
+
+	qInfo(lcPerf()).noquote()
+		<< QStringLiteral("startup: main window constructed at +%1 ms (profiles=%2, tabs=%3)")
+			.arg(Perf::uptimeMs())
+			.arg(m_store->profiles().size())
+			.arg(m_tabs->count());
+	m_perf = new PerformanceMonitor([this]() { return sessionSummary(); }, this);
+	m_perf->start(perfHeartbeatMs);
 }
 
 MainWindow::~MainWindow() {
 	shutdownSessions();
+	if (m_perf)
+		m_perf->stop();
+	qInfo(lcApp()).noquote()
+		<< QStringLiteral("main window destroyed at +%1 ms").arg(Perf::uptimeMs());
+}
+
+QString MainWindow::sessionSummary() const {
+	int terminalTabs = 0;
+	int connected = 0;
+	int connecting = 0;
+	int failed = 0;
+	int closed = 0;
+	int other = 0;
+	if (m_tabs) {
+		for (int i = 0; i < m_tabs->count(); ++i) {
+			TerminalTab *tab = qobject_cast<TerminalTab *>(m_tabs->widget(i));
+			if (!tab)
+				continue;
+			++terminalTabs;
+			switch (tab->state()) {
+			case TerminalSession::Connected:
+				++connected;
+				break;
+			case TerminalSession::Connecting:
+				++connecting;
+				break;
+			case TerminalSession::Failed:
+				++failed;
+				break;
+			case TerminalSession::Closed:
+				++closed;
+				break;
+			default:
+				++other;
+				break;
+			}
+		}
+	}
+	return QStringLiteral("terminalTabs=%1 connected=%2 connecting=%3 failed=%4 closed=%5 other=%6")
+		.arg(terminalTabs)
+		.arg(connected)
+		.arg(connecting)
+		.arg(failed)
+		.arg(closed)
+		.arg(other);
 }
 
 // ---------------------------------------------------------------------------
@@ -748,6 +806,13 @@ TerminalTab *MainWindow::connectProfile(const ConnectionProfile &profile,
 	TerminalTab *tab = new TerminalTab(profile);
 	const int index = m_tabs->addTab(tab, profile.name);
 	m_tabs->setTabToolTip(index, profile.summary());
+	qInfo(lcUi()).noquote()
+		<< QStringLiteral("tab opened: name='%1' protocol=%2 endpoint=%3 tabIndex=%4 tabCount=%5")
+			.arg(profile.name,
+				 ConnectionProfile::protocolToString(profile.protocol),
+				 profile.endpointText())
+			.arg(index)
+			.arg(m_tabs->count());
 
 	auto refreshToolTip = [this, tab]() {
 		const int i = m_tabs->indexOf(tab);
@@ -875,6 +940,12 @@ void MainWindow::handleHostKeyPrompt(TerminalTab *tab, int status, const QString
 	SshSession *session = qobject_cast<SshSession *>(tab->session());
 	if (!session)
 		return; // The tab was closed while the dialog was open.
+	qInfo(lcSession()).noquote()
+		<< QStringLiteral("host key prompt answered: profile='%1' target=%2 keyType=%3 status=%4 accept=%5 remember=%6")
+			.arg(tab->profile().name, target, keyType.isEmpty() ? QStringLiteral("unknown") : keyType)
+			.arg(status)
+			.arg(accept ? QStringLiteral("true") : QStringLiteral("false"))
+			.arg(remember ? QStringLiteral("true") : QStringLiteral("false"));
 	session->answerHostKey(accept, remember);
 }
 
@@ -889,19 +960,24 @@ void MainWindow::shutdownSessions() {
 	}
 
 	bool anyActive = false;
+	int activeCount = 0;
 	for (const QPointer<TerminalTab> &tab : tabs) {
 		if (tab && tab->isActiveSession()) {
 			anyActive = true;
+			++activeCount;
 			tab->stopSession();
 		}
 	}
 	if (!anyActive)
 		return;
 
+	qInfo(lcSession()).noquote()
+		<< QStringLiteral("shutting down %1 active session(s)").arg(activeCount);
 	QElapsedTimer timer;
 	timer.start();
+	bool stillActive = false;
 	while (timer.elapsed() < 8000) {
-		bool stillActive = false;
+		stillActive = false;
 		for (const QPointer<TerminalTab> &tab : tabs) {
 			if (tab && tab->isActiveSession()) {
 				stillActive = true;
@@ -913,10 +989,21 @@ void MainWindow::shutdownSessions() {
 		QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
 		QThread::msleep(10);
 	}
+	if (stillActive) {
+		qWarning(lcSession()).noquote()
+			<< QStringLiteral("session shutdown timed out after %1 ms; some sessions are still active")
+				.arg(timer.elapsed());
+	} else {
+		qInfo(lcSession()).noquote()
+			<< QStringLiteral("sessions shut down in %1 ms").arg(timer.elapsed());
+	}
 }
 
 void MainWindow::onTabChanged(int index) {
-	Q_UNUSED(index);
+	qDebug(lcUi()).noquote()
+		<< QStringLiteral("active tab changed: index=%1 count=%2")
+			.arg(index)
+			.arg(m_tabs ? m_tabs->count() : 0);
 	if (m_tabs && m_tabs->count() > 0 && m_stack->currentWidget() != m_tabs)
 		m_stack->setCurrentWidget(m_tabs);
 	updateStatus();
@@ -931,10 +1018,18 @@ void MainWindow::onTabCloseRequested(int index) {
 		return;
 
 	if (TerminalTab *tab = qobject_cast<TerminalTab *>(page)) {
+		qInfo(lcUi()).noquote()
+			<< QStringLiteral("tab closed: name='%1' remainingTabs=%2")
+				.arg(tab->profile().name)
+				.arg(m_tabs->count() - 1);
 		tab->stopSession();
 		m_tabs->removeTab(index);
 		tab->deleteLater();
 	} else {
+		qInfo(lcUi()).noquote()
+			<< QStringLiteral("diagnostics tab closed: title='%1' remainingTabs=%2")
+				.arg(m_tabs->tabText(index))
+				.arg(m_tabs->count() - 1);
 		forgetDiagnosticsTab(page);
 		m_tabs->removeTab(index);
 		page->deleteLater();
@@ -1040,6 +1135,8 @@ void MainWindow::startConPty() {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+	qInfo(lcApp()).noquote()
+		<< QStringLiteral("close requested: tabs=%1").arg(m_tabs ? m_tabs->count() : 0);
 	{
 		QSettings settings;
 		settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
@@ -1049,6 +1146,10 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 		settings.setValue(QStringLiteral("window/sidebarVisible"), m_sidebar && m_sidebar->isVisible());
 	}
 	shutdownSessions();
+	if (m_perf)
+		m_perf->stop();
+	qInfo(lcApp()).noquote()
+		<< QStringLiteral("main window closed at +%1 ms").arg(Perf::uptimeMs());
 	event->accept();
 }
 

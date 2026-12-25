@@ -6,6 +6,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QRegularExpression>
@@ -36,7 +38,9 @@
 #include "ConPty.h"
 #include "Cryptographic.h"
 #include "LocalSession.h"
+#include "Logging.h"
 #include "MemoryPointer.h"
+#include "PerformanceMonitor.h"
 #include "PopupWidget.h"
 #include "ScopeGuard.h"
 #include "ScrollBar.h"
@@ -96,6 +100,8 @@ int SelfTest::runAll(QTextStream *out) {
 		{ QStringLiteral("ConnectionStore (JSON profiles)"), checkConnectionStore() },
 		{ QStringLiteral("LocalSession (ConPTY)"), checkLocalSession() },
 		{ QStringLiteral("TelnetSession (negotiation/NAWS)"), checkTelnetSession() },
+		{ QStringLiteral("Logging (levels/rotation/categories)"), checkLogging() },
+		{ QStringLiteral("PerformanceMonitor (counters/heartbeat)"), checkPerformanceMonitor() },
 	};
 
 	int failures = 0;
@@ -1370,6 +1376,266 @@ QString SelfTest::checkTelnetSession() {
 	}
 
 	return QString();
+}
+
+namespace {
+
+QByteArray readWholeFile(const QString &path) {
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return QByteArray();
+	}
+	return file.readAll();
+}
+
+} // namespace
+
+QString SelfTest::checkLogging() {
+	const Log::Options saved = Log::currentOptions();
+	QTemporaryDir dir;
+	if (!dir.isValid()) {
+		return QStringLiteral("cannot create temporary directory for logging test");
+	}
+
+	QString error;
+	auto run = [&dir]() -> QString {
+		Log::Level parsed = Log::Info;
+		if (!Log::parseLevel(QStringLiteral("debug"), &parsed) || parsed != Log::Debug) {
+			return QStringLiteral("parseLevel(\"debug\") failed");
+		}
+		if (!Log::parseLevel(QStringLiteral("WARN"), &parsed) || parsed != Log::Warning) {
+			return QStringLiteral("parseLevel(\"WARN\") failed");
+		}
+		if (!Log::parseLevel(QStringLiteral("off"), &parsed) || parsed != Log::Off) {
+			return QStringLiteral("parseLevel(\"off\") failed");
+		}
+		if (Log::parseLevel(QStringLiteral("bogus"), &parsed)) {
+			return QStringLiteral("parseLevel accepted an invalid level");
+		}
+		if (Log::levelName(Log::Warning) != QStringLiteral("warning")
+			|| Log::levelTag(Log::Warning) != QStringLiteral("WARN")) {
+			return QStringLiteral("levelName/levelTag mismatch");
+		}
+		if (!Log::defaultLogFilePath().endsWith(QStringLiteral("windterm-demo.log"))) {
+			return QStringLiteral("unexpected default log file path: %1").arg(Log::defaultLogFilePath());
+		}
+
+		Log::Options options;
+		options.filePath = dir.filePath(QStringLiteral("basic.log"));
+		options.level = Log::Info;
+		options.console = false;
+		options.maxFileSizeBytes = 1024 * 1024;
+		options.maxBackups = 2;
+		if (!Log::init(options)) {
+			return QStringLiteral("Log::init failed for a writable path");
+		}
+		if (Log::currentFilePath() != options.filePath) {
+			return QStringLiteral("currentFilePath mismatch: %1").arg(Log::currentFilePath());
+		}
+		qInfo(lcApp()) << "hello-logging";
+		qDebug(lcApp()) << "debug-must-be-filtered";
+		Log::flush();
+		QByteArray data = readWholeFile(options.filePath);
+		if (!data.contains("hello-logging")) {
+			return QStringLiteral("info message missing from log file");
+		}
+		if (!data.contains("[INFO]") || !data.contains("windterm.app")) {
+			return QStringLiteral("log line format missing level/category");
+		}
+		if (data.contains("debug-must-be-filtered")) {
+			return QStringLiteral("debug message was written at info level");
+		}
+
+		options.level = Log::Debug;
+		if (!Log::init(options)) {
+			return QStringLiteral("Log::init failed for debug level");
+		}
+		qDebug(lcApp()) << "debug-visible";
+		Log::flush();
+		data = readWholeFile(options.filePath);
+		if (!data.contains("debug-visible")) {
+			return QStringLiteral("debug message missing at debug level");
+		}
+
+		options.level = Log::Off;
+		if (!Log::init(options)) {
+			return QStringLiteral("Log::init failed for off level");
+		}
+		qWarning(lcApp()) << "must-not-appear";
+		Log::flush();
+		if (Log::currentLevel() != Log::Off) {
+			return QStringLiteral("currentLevel() did not report Off");
+		}
+		if (readWholeFile(options.filePath).contains("must-not-appear")) {
+			return QStringLiteral("messages were written while logging was Off");
+		}
+
+		// Rotation: 40 lines of ~110 bytes with a 400-byte cap and 2 backups.
+		options.filePath = dir.filePath(QStringLiteral("rotate.log"));
+		options.level = Log::Info;
+		options.maxFileSizeBytes = 400;
+		options.maxBackups = 2;
+		if (!Log::init(options)) {
+			return QStringLiteral("Log::init failed for rotation test");
+		}
+		const QString padding(40, QLatin1Char('x'));
+		for (int i = 0; i < 40; ++i) {
+			qInfo(lcApp()).noquote()
+				<< QStringLiteral("rotation line %1 %2").arg(i).arg(padding);
+		}
+		Log::flush();
+		const QString base = options.filePath;
+		if (!QFile::exists(base) || !QFile::exists(base + QStringLiteral(".1"))
+			|| !QFile::exists(base + QStringLiteral(".2"))) {
+			return QStringLiteral("rotation did not produce the expected backup files");
+		}
+		if (QFile::exists(base + QStringLiteral(".3"))) {
+			return QStringLiteral("rotation kept more backups than maxBackups");
+		}
+		const qint64 size = QFileInfo(base).size();
+		if (size <= 0 || size > options.maxFileSizeBytes) {
+			return QStringLiteral("unexpected active log size after rotation: %1").arg(size);
+		}
+
+		// A path whose parent is an existing file must fail cleanly.
+		const QString blocker = dir.filePath(QStringLiteral("blocker"));
+		QFile blockFile(blocker);
+		if (!blockFile.open(QIODevice::WriteOnly)) {
+			return QStringLiteral("cannot create blocker file");
+		}
+		blockFile.write("x");
+		blockFile.close();
+		Log::Options bad;
+		bad.filePath = blocker + QStringLiteral("/nested/bad.log");
+		bad.console = false;
+		if (Log::init(bad)) {
+			return QStringLiteral("Log::init should fail when the log directory cannot be created");
+		}
+		if (!Log::currentFilePath().isEmpty()) {
+			return QStringLiteral("currentFilePath() should be empty after a failed open");
+		}
+
+		Log::shutdown();
+		if (!Log::currentFilePath().isEmpty()) {
+			return QStringLiteral("currentFilePath() should be empty after shutdown");
+		}
+		return QString();
+	};
+	error = run();
+	Log::init(saved);
+	return error;
+}
+
+QString SelfTest::checkPerformanceMonitor() {
+	const Log::Options saved = Log::currentOptions();
+	QTemporaryDir dir;
+	if (!dir.isValid()) {
+		return QStringLiteral("cannot create temporary directory for performance test");
+	}
+
+	QString error;
+	auto run = [&dir]() -> QString {
+		Log::Options options;
+		options.filePath = dir.filePath(QStringLiteral("perf.log"));
+		options.level = Log::Info;
+		options.console = false;
+		if (!Log::init(options)) {
+			return QStringLiteral("Log::init failed for performance test");
+		}
+		if (Perf::uptimeMs() < 0) {
+			return QStringLiteral("uptimeMs() returned a negative value");
+		}
+#ifdef Q_OS_WIN
+		const double rss = Perf::processMemoryMb();
+		const double peakRss = Perf::peakProcessMemoryMb();
+		if (rss <= 0.0) {
+			return QStringLiteral("processMemoryMb() returned %1").arg(rss);
+		}
+		if (peakRss + 0.01 < rss) {
+			return QStringLiteral("peakProcessMemoryMb() (%1) is below current (%2)").arg(peakRss).arg(rss);
+		}
+#endif
+		Perf::takeIntervalSnapshot();
+
+		Perf::recordFeed(1234, 5000000LL);
+		Perf::recordFeed(10, 999999LL);
+		Perf::recordPaint(3000000LL);
+		Perf::recordSearch(7000000LL, 4);
+		Perf::Snapshot s = Perf::takeIntervalSnapshot();
+		if (s.feeds != 2 || s.feedBytes != 1244) {
+			return QStringLiteral("feed counters mismatch: feeds=%1 bytes=%2").arg(s.feeds).arg(s.feedBytes);
+		}
+		if (s.feedTotalNs != 5999999LL || s.feedMaxNs != 5000000LL) {
+			return QStringLiteral("feed timing mismatch: total=%1 max=%2").arg(s.feedTotalNs).arg(s.feedMaxNs);
+		}
+		if (s.paints != 1 || s.paintTotalNs != 3000000LL || s.paintMaxNs != 3000000LL) {
+			return QStringLiteral("paint timing mismatch");
+		}
+		if (s.searches != 1 || s.searchTotalNs != 7000000LL || s.searchMaxNs != 7000000LL) {
+			return QStringLiteral("search timing mismatch");
+		}
+		if (s.slowOps != 0) {
+			return QStringLiteral("unexpected slowOps=%1 for fast operations").arg(s.slowOps);
+		}
+		Perf::Snapshot empty = Perf::takeIntervalSnapshot();
+		if (empty.feeds != 0 || empty.paints != 0 || empty.searches != 0
+			|| empty.slowOps != 0 || empty.feedBytes != 0) {
+			return QStringLiteral("takeIntervalSnapshot() did not reset counters");
+		}
+
+		Perf::recordFeed(4096, 60LL * 1000000LL);
+		Perf::recordPaint(55LL * 1000000LL);
+		Perf::recordSearch(120LL * 1000000LL, 2);
+		Perf::recordSlowOp();
+		Perf::Snapshot slow = Perf::takeIntervalSnapshot();
+		if (slow.slowOps != 4) {
+			return QStringLiteral("slowOps mismatch: %1 (expected 4)").arg(slow.slowOps);
+		}
+
+		QStringList heartbeats;
+		PerformanceMonitor monitor([]() { return QStringLiteral("terminalTabs=1"); });
+		if (monitor.isRunning()) {
+			return QStringLiteral("new PerformanceMonitor should not be running");
+		}
+		QObject::connect(&monitor, &PerformanceMonitor::heartbeat, &monitor,
+						 [&heartbeats](const QString &summary) { heartbeats.append(summary); });
+		monitor.start(150, 30);
+		if (!monitor.isRunning()) {
+			return QStringLiteral("PerformanceMonitor::start did not mark it running");
+		}
+		if (!waitUntil([&]() { return heartbeats.size() >= 2; }, 3000)) {
+			return QStringLiteral("PerformanceMonitor produced %1 heartbeat(s), expected at least 2")
+				.arg(heartbeats.size());
+		}
+		monitor.stop();
+		if (monitor.isRunning()) {
+			return QStringLiteral("PerformanceMonitor still running after stop()");
+		}
+		if (heartbeats.size() < 3 || !heartbeats.last().startsWith(QStringLiteral("shutdown summary"))) {
+			return QStringLiteral("missing shutdown summary heartbeat");
+		}
+		if (!heartbeats.first().startsWith(QStringLiteral("heartbeat #"))
+			|| !heartbeats.first().contains(QStringLiteral("sessions=terminalTabs=1"))) {
+			return QStringLiteral("unexpected heartbeat format: %1").arg(heartbeats.first());
+		}
+		Log::flush();
+		const QByteArray log = readWholeFile(options.filePath);
+		if (!log.contains("slow terminal feed") || !log.contains("slow terminal paint")
+			|| !log.contains("slow terminal search")) {
+			return QStringLiteral("slow operation warnings missing from log");
+		}
+		if (!log.contains("performance monitor started")
+			|| !log.contains("performance monitor stopped")) {
+			return QStringLiteral("monitor lifecycle lines missing from log");
+		}
+		if (!log.contains("windterm.perf")) {
+			return QStringLiteral("performance category missing from log");
+		}
+		return QString();
+	};
+	error = run();
+	Log::init(saved);
+	return error;
 }
 
 int SelfTest::runSshProbe(QTextStream *out) {

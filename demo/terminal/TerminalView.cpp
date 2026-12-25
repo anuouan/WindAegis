@@ -1,9 +1,13 @@
 #include "TerminalView.h"
 
+#include "../Logging.h"
+#include "../PerformanceMonitor.h"
+
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QInputMethodEvent>
@@ -388,6 +392,8 @@ void TerminalView::drawLine(QPainter &p, int unifiedIndex, int screenRow)
 void TerminalView::paintEvent(QPaintEvent *event)
 {
     Q_UNUSED(event);
+    QElapsedTimer paintTimer;
+    paintTimer.start();
     QPainter p(this);
     const QColor background = m_emulator->reverseVideo() ? kDefaultFg : kDefaultBg;
     p.fillRect(rect(), background);
@@ -423,6 +429,7 @@ void TerminalView::paintEvent(QPaintEvent *event)
             p.drawLine(QPointF(left, y), QPointF(left + w, y));
         }
     }
+    Perf::recordPaint(paintTimer.nsecsElapsed());
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +443,10 @@ void TerminalView::setSearchQuery(const QString &query, bool caseSensitive)
     m_searchQuery = query;
     m_searchCaseSensitive = caseSensitive;
     m_currentSearchIndex = -1;
+    qDebug(lcUi()).noquote()
+        << QStringLiteral("search query changed: length=%1 caseSensitive=%2")
+               .arg(query.size())
+               .arg(caseSensitive ? QStringLiteral("true") : QStringLiteral("false"));
     recomputeSearch(true);
     if (m_currentSearchIndex >= 0)
         scrollToSearchMatch(m_currentSearchIndex);
@@ -481,6 +492,8 @@ void TerminalView::findPrevious()
 
 void TerminalView::recomputeSearch(bool preferViewport)
 {
+    QElapsedTimer searchTimer;
+    searchTimer.start();
     SearchMatch previous;
     const bool hadCurrent = m_currentSearchIndex >= 0 && m_currentSearchIndex < m_searchMatches.size();
     if (hadCurrent)
@@ -490,6 +503,7 @@ void TerminalView::recomputeSearch(bool preferViewport)
 
     if (m_searchQuery.isEmpty()) {
         m_currentSearchIndex = -1;
+        Perf::recordSearch(searchTimer.nsecsElapsed(), 0);
         emit searchResultsChanged(-1, 0);
         return;
     }
@@ -549,6 +563,7 @@ void TerminalView::recomputeSearch(bool preferViewport)
 
     if (m_searchMatches.isEmpty()) {
         m_currentSearchIndex = -1;
+        Perf::recordSearch(searchTimer.nsecsElapsed(), 0);
         emit searchResultsChanged(-1, 0);
         return;
     }
@@ -579,6 +594,7 @@ void TerminalView::recomputeSearch(bool preferViewport)
     }
 
     m_currentSearchIndex = chosen;
+    Perf::recordSearch(searchTimer.nsecsElapsed(), m_searchMatches.size());
     emit searchResultsChanged(m_currentSearchIndex, m_searchMatches.size());
 }
 

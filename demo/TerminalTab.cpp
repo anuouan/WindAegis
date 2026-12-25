@@ -1,5 +1,7 @@
 #include "TerminalTab.h"
 
+#include "Logging.h"
+#include "PerformanceMonitor.h"
 #include "terminal/TerminalEmulator.h"
 #include "terminal/TerminalView.h"
 #include "session/LocalSession.h"
@@ -7,6 +9,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QElapsedTimer>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -225,8 +228,12 @@ void TerminalTab::startSession(const ConnectionCredentials &credentials,
         return;
 
     connect(m_session, &TerminalSession::output, this, [this](const QByteArray &data) {
-        if (m_view && m_view->emulator())
+        if (m_view && m_view->emulator()) {
+            QElapsedTimer feedTimer;
+            feedTimer.start();
             m_view->emulator()->feed(data);
+            Perf::recordFeed(data.size(), feedTimer.nsecsElapsed());
+        }
     });
     connect(m_session, &TerminalSession::stateChanged, this, &TerminalTab::onStateChanged);
     connect(m_session, &TerminalSession::finished, this, &TerminalTab::onSessionFinished);
@@ -235,6 +242,10 @@ void TerminalTab::startSession(const ConnectionCredentials &credentials,
     m_state = TerminalSession::Connecting;
     updateTitle();
 
+    m_connectTimer.start();
+    qInfo(lcSession()).noquote()
+        << QStringLiteral("session start: tab='%1' protocol=%2 endpoint=%3")
+               .arg(m_title, ConnectionProfile::protocolToString(m_profile.protocol), endpoint());
     m_session->start();
     if (m_session) {
         const TerminalSession::State current = m_session->state();
@@ -251,19 +262,45 @@ void TerminalTab::restartSession()
 
 void TerminalTab::stopSession()
 {
-    if (m_session && !m_session->isFinished())
+    if (m_session && !m_session->isFinished()) {
+        qInfo(lcSession()).noquote()
+            << QStringLiteral("session stop requested: tab='%1' state=%2")
+                   .arg(m_title, QString::number(static_cast<int>(m_state)));
         m_session->stop();
+    }
 }
 
 void TerminalTab::onStateChanged(TerminalSession::State state, const QString &detail)
 {
     m_state = state;
     m_stateDetail = detail;
+    const qint64 elapsedMs = m_connectTimer.isValid() ? m_connectTimer.elapsed() : -1;
+    if (state == TerminalSession::Connected) {
+        qInfo(lcSession()).noquote()
+            << QStringLiteral("session connected: tab='%1' endpoint=%2 connectMs=%3")
+                   .arg(m_title, endpoint()).arg(elapsedMs);
+    } else if (state == TerminalSession::Failed) {
+        qWarning(lcSession()).noquote()
+            << QStringLiteral("session failed: tab='%1' endpoint=%2 afterMs=%3 detail='%4'")
+                   .arg(m_title, endpoint()).arg(elapsedMs).arg(detail);
+    } else if (state == TerminalSession::Closed) {
+        qInfo(lcSession()).noquote()
+            << QStringLiteral("session closed: tab='%1' endpoint=%2 afterMs=%3 detail='%4'")
+                   .arg(m_title, endpoint()).arg(elapsedMs).arg(detail);
+    } else {
+        qDebug(lcSession()).noquote()
+            << QStringLiteral("session state changed: tab='%1' state=%2 detail='%3'")
+                   .arg(m_title).arg(static_cast<int>(state)).arg(detail);
+    }
     emit stateChanged(state, detail);
 }
 
 void TerminalTab::onSessionFinished()
 {
+    qInfo(lcSession()).noquote()
+        << QStringLiteral("session finished: tab='%1' endpoint=%2 state=%3 afterMs=%4")
+               .arg(m_title, endpoint()).arg(static_cast<int>(m_state))
+               .arg(m_connectTimer.isValid() ? m_connectTimer.elapsed() : -1);
     emit sessionFinished();
 }
 
@@ -317,6 +354,8 @@ void TerminalTab::showFindBar()
 {
     if (!m_findBar)
         return;
+    qDebug(lcUi()).noquote()
+        << QStringLiteral("find bar shown: tab='%1' queryLength=%2").arg(m_title).arg(m_findEdit->text().size());
     m_findBar->show();
     if (!m_findEdit->text().isEmpty()) {
         if (m_findEdit->text() != m_view->searchQuery()
@@ -334,6 +373,10 @@ void TerminalTab::hideFindBar()
     if (!m_findBar)
         return;
     const bool wasVisible = m_findBar->isVisible();
+    if (wasVisible) {
+        qDebug(lcUi()).noquote()
+            << QStringLiteral("find bar hidden: tab='%1'").arg(m_title);
+    }
     m_findBar->hide();
     m_view->clearSearch();
     updateFindStatus();

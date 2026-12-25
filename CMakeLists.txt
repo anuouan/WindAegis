@@ -144,8 +144,12 @@ add_executable(windterm_demo
     demo/ConnectionProfile.h
     demo/ConnectionStore.cpp
     demo/ConnectionStore.h
+    demo/Logging.cpp
+    demo/Logging.h
     demo/MainWindow.cpp
     demo/MainWindow.h
+    demo/PerformanceMonitor.cpp
+    demo/PerformanceMonitor.h
     demo/SelfTest.cpp
     demo/SelfTest.h
     demo/TerminalTab.cpp
@@ -196,7 +200,8 @@ target_link_libraries(windterm_demo PRIVATE
     ws2_32
     advapi32
     bcrypt
-    userenv)
+    userenv
+    psapi)
 
 # Copy the Qt runtime next to the executable so it can be started directly
 # from Explorer as well.

@@ -1,12 +1,16 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDir>
+#include <QSysInfo>
 #include <QTextStream>
 #include <QTimer>
 
 #include <cstring>
 
+#include "Logging.h"
 #include "MainWindow.h"
+#include "PerformanceMonitor.h"
 #include "SelfTest.h"
 
 namespace {
@@ -23,6 +27,7 @@ bool hasArgument(int argc, char *argv[], const char *name) {
 } // namespace
 
 int main(int argc, char *argv[]) {
+	Perf::markProcessStart();
 	// Headless modes; QT_QPA_PLATFORM must be set before QApplication is
 	// constructed, so inspect the raw arguments first.
 	if (hasArgument(argc, argv, "--self-test") || hasArgument(argc, argv, "--ssh-probe")) {
@@ -53,15 +58,92 @@ int main(int argc, char *argv[]) {
 		QStringLiteral("Start the GUI, open a local shell, capture the main window to <file> and exit."),
 		QStringLiteral("file")
 	);
+	const QCommandLineOption logFileOption(
+		QStringLiteral("log-file"),
+		QStringLiteral("Write logs to <file> (default: per-user app data directory; "
+					   "use \"off\" to disable file logging)."),
+		QStringLiteral("file")
+	);
+	const QCommandLineOption logLevelOption(
+		QStringLiteral("log-level"),
+		QStringLiteral("Minimum log level: debug, info, warning, critical, fatal or off (default: info)."),
+		QStringLiteral("level")
+	);
+	const QCommandLineOption noConsoleLogOption(
+		QStringLiteral("no-console-log"),
+		QStringLiteral("Disable mirroring log lines to stderr.")
+	);
+	const QCommandLineOption perfIntervalOption(
+		QStringLiteral("perf-interval"),
+		QStringLiteral("Performance heartbeat interval in milliseconds (default: 5000, minimum: 100)."),
+		QStringLiteral("ms")
+	);
 	parser.addOption(selfTestOption);
 	parser.addOption(sshProbeOption);
 	parser.addOption(screenshotOption);
+	parser.addOption(logFileOption);
+	parser.addOption(logLevelOption);
+	parser.addOption(noConsoleLogOption);
+	parser.addOption(perfIntervalOption);
 	parser.process(app);
+
+	Log::Options logOptions;
+	if (parser.isSet(logFileOption)) {
+		const QString value = parser.value(logFileOption).trimmed();
+		const QString lower = value.toLower();
+		if (value.isEmpty() || lower == QLatin1String("off") || lower == QLatin1String("none"))
+			logOptions.filePath.clear();
+		else
+			logOptions.filePath = QDir::cleanPath(value);
+	}
+	QStringList deferredWarnings;
+	if (parser.isSet(logLevelOption)) {
+		const QString requested = parser.value(logLevelOption);
+		Log::Level parsedLevel = Log::Info;
+		if (Log::parseLevel(requested, &parsedLevel)) {
+			logOptions.level = parsedLevel;
+		} else {
+			deferredWarnings.append(QStringLiteral("invalid --log-level '%1'; falling back to 'info'").arg(requested));
+			logOptions.level = Log::Info;
+		}
+	}
+	if (parser.isSet(noConsoleLogOption))
+		logOptions.console = false;
+
+	int perfInterval = 5000;
+	if (parser.isSet(perfIntervalOption)) {
+		bool ok = false;
+		const int parsedInterval = parser.value(perfIntervalOption).toInt(&ok);
+		if (ok && parsedInterval >= 100) {
+			perfInterval = parsedInterval;
+		} else {
+			deferredWarnings.append(QStringLiteral("invalid --perf-interval '%1'; falling back to 5000 ms")
+										.arg(parser.value(perfIntervalOption)));
+			perfInterval = 5000;
+		}
+	}
+
+	Log::init(logOptions);
+	for (const QString &warning : deferredWarnings)
+		qWarning(lcApp()).noquote() << warning;
+	qInfo(lcApp()).noquote()
+		<< QStringLiteral("application starting: %1 %2, Qt %3, %4, pid=%5")
+			   .arg(QCoreApplication::applicationName(), QCoreApplication::applicationVersion(),
+					QString::fromLatin1(qVersion()), QSysInfo::prettyProductName())
+			   .arg(QCoreApplication::applicationPid());
+	qInfo(lcApp()).noquote()
+		<< QStringLiteral("logging initialized: file='%1' level=%2 console=%3")
+			   .arg(Log::currentFilePath().isEmpty() ? QStringLiteral("disabled") : Log::currentFilePath(),
+					Log::levelName(Log::currentLevel()),
+					Log::consoleEnabled() ? QStringLiteral("on") : QStringLiteral("off"));
 
 	if (parser.isSet(selfTestOption)) {
 		QTextStream out(stdout);
 		const int failures = SelfTest::runAll(&out);
 		out.flush();
+		qInfo(lcApp()).noquote()
+			<< QStringLiteral("self-test finished: %1 failure(s)").arg(failures);
+		Log::shutdown();
 		return failures == 0 ? 0 : 1;
 	}
 
@@ -69,11 +151,17 @@ int main(int argc, char *argv[]) {
 		QTextStream out(stdout);
 		const int rc = SelfTest::runSshProbe(&out);
 		out.flush();
+		qInfo(lcApp()).noquote() << QStringLiteral("ssh-probe finished: rc=%1").arg(rc);
+		Log::shutdown();
 		return rc;
 	}
 
-	MainWindow window;
+	MainWindow window(nullptr, perfInterval);
 	window.show();
+	qInfo(lcApp()).noquote()
+		<< QStringLiteral("main window shown at +%1 ms (log file: %2)")
+			   .arg(Perf::uptimeMs())
+			   .arg(Log::currentFilePath().isEmpty() ? QStringLiteral("disabled") : Log::currentFilePath());
 
 	if (parser.isSet(screenshotOption)) {
 		const QString path = parser.value(screenshotOption);
@@ -82,9 +170,17 @@ int main(int argc, char *argv[]) {
 			const bool saved = window.grab().save(path, "PNG");
 			QTextStream(stdout) << (saved ? "Screenshot saved to " : "Failed to save screenshot to ")
 								<< path << endl;
+			if (saved)
+				qInfo(lcUi()).noquote() << QStringLiteral("screenshot saved: %1").arg(path);
+			else
+				qWarning(lcUi()).noquote() << QStringLiteral("failed to save screenshot: %1").arg(path);
 			QApplication::exit(saved ? 0 : 2);
 		});
 	}
 
-	return app.exec();
+	const int rc = app.exec();
+	qInfo(lcApp()).noquote()
+		<< QStringLiteral("event loop exited: rc=%1 uptime=%2 ms").arg(rc).arg(Perf::uptimeMs());
+	Log::shutdown();
+	return rc;
 }
