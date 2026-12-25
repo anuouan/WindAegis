@@ -12,6 +12,7 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
+class QProgressDialog;
 class QSpinBox;
 class QSplitter;
 class QStackedWidget;
@@ -23,6 +24,7 @@ class ConnectionStore;
 class PerformanceMonitor;
 class PopupWidget;
 class ScrollBar;
+class SftpTransfer;
 class TerminalTab;
 
 class MainWindow : public QMainWindow {
@@ -66,6 +68,7 @@ private slots:
     void onShowTelnetInspector();
     void onShowCryptoUtilities();
     void onShowWidgets();
+    void onSftpTransfer();
     void onAbout();
     void updateStatus();
     void updateActions();
@@ -91,6 +94,10 @@ private:
                              const QString &keyType, const QString &host, quint16 port,
                              bool canRemember);
     void shutdownSessions();
+    void handleSftpHostKeyPrompt(SftpTransfer *transfer, int status, const QString &fingerprint,
+                                 const QString &keyType, const QString &host, quint16 port,
+                                 bool canRemember);
+    void shutdownSftpTransfer();
     QString sessionSummary() const;
     void openDiagnosticsTab(QWidget *page, const QString &title, QPointer<QWidget> *slot);
     void forgetDiagnosticsTab(QWidget *page);
@@ -114,6 +121,11 @@ private:
     QAction *m_actEditConnection = nullptr;
     QAction *m_actDeleteConnection = nullptr;
     QAction *m_actConnectSelected = nullptr;
+
+    // SFTP file transfer (single active transfer at a time).
+    QAction *m_actSftpTransfer = nullptr;
+    QPointer<SftpTransfer> m_sftp;
+    QPointer<QProgressDialog> m_sftpProgress;
 
     QStackedWidget *m_stack = nullptr;
     QWidget *m_welcomePage = nullptr;

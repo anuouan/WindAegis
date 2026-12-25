@@ -33,6 +33,10 @@ public:
 	// runs a probe command through SshSession + TerminalEmulator and prints the
 	// screen.  Returns 0 on success.
 	static int runSshProbe(QTextStream *out);
+
+	// Uploads or downloads a single file over SFTP using WT_PROBE_SFTP_* and
+	// WT_PROBE_* environment variables and prints the result. Returns 0 on success.
+	static int runSftpProbe(QTextStream *out);
 };
 
 #endif // SELFTEST_H

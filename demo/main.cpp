@@ -31,7 +31,8 @@ int main(int argc, char *argv[]) {
 	Perf::markProcessStart();
 	// Headless modes; QT_QPA_PLATFORM must be set before QApplication is
 	// constructed, so inspect the raw arguments first.
-	if (hasArgument(argc, argv, "--self-test") || hasArgument(argc, argv, "--ssh-probe")) {
+	if (hasArgument(argc, argv, "--self-test") || hasArgument(argc, argv, "--ssh-probe")
+		|| hasArgument(argc, argv, "--sftp-probe")) {
 		qputenv("QT_QPA_PLATFORM", "offscreen");
 	}
 
@@ -53,6 +54,10 @@ int main(int argc, char *argv[]) {
 		QStringLiteral("ssh-probe"),
 		QStringLiteral("Connect to an SSH server using WT_PROBE_* environment variables, "
 					   "run a probe command and print the terminal screen for verification.")
+	);
+	const QCommandLineOption sftpProbeOption(
+		QStringLiteral("sftp-probe"),
+		QStringLiteral("Upload or download a file over SFTP using WT_PROBE_* environment variables and print the result for verification.")
 	);
 	const QCommandLineOption screenshotOption(
 		QStringLiteral("screenshot"),
@@ -81,6 +86,7 @@ int main(int argc, char *argv[]) {
 	);
 	parser.addOption(selfTestOption);
 	parser.addOption(sshProbeOption);
+	parser.addOption(sftpProbeOption);
 	parser.addOption(screenshotOption);
 	parser.addOption(logFileOption);
 	parser.addOption(logLevelOption);
@@ -160,6 +166,15 @@ int main(int argc, char *argv[]) {
 		const int rc = SelfTest::runSshProbe(&out);
 		out.flush();
 		qInfo(lcApp()).noquote() << QStringLiteral("ssh-probe finished: rc=%1").arg(rc);
+		Log::shutdown();
+		return rc;
+	}
+
+	if (parser.isSet(sftpProbeOption)) {
+		QTextStream out(stdout);
+		const int rc = SelfTest::runSftpProbe(&out);
+		out.flush();
+		qInfo(lcApp()).noquote() << QStringLiteral("sftp-probe finished: rc=%1").arg(rc);
 		Log::shutdown();
 		return rc;
 	}

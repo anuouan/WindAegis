@@ -5,6 +5,7 @@
 #include "Logging.h"
 #include "PerformanceMonitor.h"
 #include "TerminalTab.h"
+#include "session/SftpTransfer.h"
 #include "session/TerminalSession.h"
 #include "terminal/TerminalEmulator.h"
 #include "terminal/TerminalView.h"
@@ -16,6 +17,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -29,6 +32,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
@@ -69,8 +73,21 @@ const char kActQuit[] = "actQuit";
 const char kActTelnetInspector[] = "actTelnetInspector";
 const char kActCryptoUtilities[] = "actCryptoUtilities";
 const char kActWidgetsShowcase[] = "actWidgetsShowcase";
+const char kActSftpTransfer[] = "actSftpTransfer";
 const char kActFind[] = "actFind";
 const char kActAbout[] = "actAbout";
+
+QString formatByteCount(quint64 bytes) {
+	const char *units[] = { "B", "KB", "MB", "GB", "TB" };
+	double value = static_cast<double>(bytes);
+	int unit = 0;
+	while (value >= 1024.0 && unit < 4) {
+		value /= 1024.0;
+		++unit;
+	}
+	return unit == 0 ? QStringLiteral("%1 B").arg(bytes)
+					 : QStringLiteral("%1 %2").arg(value, 0, 'f', 1).arg(QLatin1String(units[unit]));
+}
 
 QPlainTextEdit *createMonospaceOutput(QWidget *parent) {
 	QPlainTextEdit *edit = new QPlainTextEdit(parent);
@@ -198,6 +215,7 @@ MainWindow::MainWindow(QWidget *parent, int perfHeartbeatMs)
 }
 
 MainWindow::~MainWindow() {
+	shutdownSftpTransfer();
 	shutdownSessions();
 	if (m_perf)
 		m_perf->stop();
@@ -440,6 +458,10 @@ void MainWindow::createActions() {
 	widgetsShowcase->setObjectName(QLatin1String(kActWidgetsShowcase));
 	connect(widgetsShowcase, &QAction::triggered, this, &MainWindow::onShowWidgets);
 
+	m_actSftpTransfer = new QAction(tr("SFTP Transfer…"), this);
+	m_actSftpTransfer->setObjectName(QLatin1String(kActSftpTransfer));
+	connect(m_actSftpTransfer, &QAction::triggered, this, &MainWindow::onSftpTransfer);
+
 	// --- Help ---
 	QAction *about = new QAction(tr("About"), this);
 	about->setObjectName(QLatin1String(kActAbout));
@@ -484,6 +506,7 @@ void MainWindow::createMenus() {
 	toolsMenu->addAction(action(kActTelnetInspector));
 	toolsMenu->addAction(action(kActCryptoUtilities));
 	toolsMenu->addAction(action(kActWidgetsShowcase));
+	toolsMenu->addAction(action(kActSftpTransfer));
 
 	QMenu *helpMenu = menuBar()->addMenu(tr("&Help"));
 	helpMenu->addAction(action(kActAbout));
@@ -617,6 +640,8 @@ void MainWindow::updateActions() {
 		m_actEditConnection->setEnabled(!selectedProfileId().isEmpty());
 	if (m_actDeleteConnection)
 		m_actDeleteConnection->setEnabled(!selectedProfileId().isEmpty());
+	if (m_actSftpTransfer)
+		m_actSftpTransfer->setEnabled(!selectedProfileId().isEmpty() && !(m_sftp && !m_sftp->isFinished()));
 	Q_UNUSED(connected);
 }
 
@@ -999,6 +1024,303 @@ void MainWindow::shutdownSessions() {
 	}
 }
 
+void MainWindow::handleSftpHostKeyPrompt(SftpTransfer *transfer, int status, const QString &fingerprint,
+										 const QString &keyType, const QString &host, quint16 port,
+										 bool canRemember) {
+	if (!transfer)
+		return;
+
+	const QString target = QStringLiteral("%1:%2").arg(host).arg(port);
+	const QString keyLabel = keyType.isEmpty() ? tr("Server") : keyType;
+	bool accept = false;
+	bool remember = false;
+
+	if (status == 0) {
+		QMessageBox box(this);
+		box.setIcon(QMessageBox::Question);
+		box.setWindowTitle(tr("Unknown Host Key"));
+		box.setText(tr("The authenticity of host '%1' can't be established.").arg(target));
+		box.setInformativeText(tr("%1 key fingerprint is:\n%2").arg(keyLabel, fingerprint));
+		QPushButton *rememberButton = nullptr;
+		if (canRemember)
+			rememberButton = box.addButton(tr("Accept && Remember"), QMessageBox::AcceptRole);
+		QPushButton *onceButton = box.addButton(tr("Accept Once"), QMessageBox::YesRole);
+		QPushButton *rejectButton = box.addButton(tr("Reject"), QMessageBox::RejectRole);
+		box.setDefaultButton(rejectButton);
+		box.setEscapeButton(rejectButton);
+		box.exec();
+		const QAbstractButton *clicked = box.clickedButton();
+		accept = (clicked != nullptr && (clicked == rememberButton || clicked == onceButton));
+		remember = (clicked != nullptr && clicked == rememberButton);
+	} else if (status == 1) {
+		QMessageBox box(this);
+		box.setIcon(QMessageBox::Critical);
+		box.setWindowTitle(tr("Host Key Changed"));
+		box.setText(tr("WARNING: The host key for '%1' has changed!").arg(target));
+		box.setInformativeText(
+			tr("Someone could be eavesdropping on you right now (man-in-the-middle attack).\n"
+			   "The %1 key fingerprint is:\n%2\n\n"
+			   "Choose \"Connect Anyway\" only if you know the host was reinstalled or its key rotated.")
+				.arg(keyLabel, fingerprint));
+		QPushButton *anywayButton = box.addButton(tr("Connect Anyway"), QMessageBox::DestructiveRole);
+		QPushButton *cancelButton = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+		box.setDefaultButton(cancelButton);
+		box.setEscapeButton(cancelButton);
+		box.exec();
+		accept = (box.clickedButton() == anywayButton);
+		Q_UNUSED(anywayButton);
+	} else {
+		QMessageBox box(this);
+		box.setIcon(QMessageBox::Warning);
+		box.setWindowTitle(tr("Host Key Verification Failed"));
+		box.setText(tr("The host key for '%1' could not be verified.").arg(target));
+		box.setInformativeText(tr("%1 key fingerprint is:\n%2").arg(keyLabel, fingerprint));
+		QPushButton *anywayButton = box.addButton(tr("Connect Anyway"), QMessageBox::AcceptRole);
+		QPushButton *cancelButton = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+		box.setDefaultButton(cancelButton);
+		box.setEscapeButton(cancelButton);
+		box.exec();
+		accept = (box.clickedButton() == anywayButton);
+		Q_UNUSED(anywayButton);
+	}
+
+	qInfo(lcSession()).noquote()
+		<< QStringLiteral("sftp host key prompt answered: target=%1 keyType=%2 status=%3 accept=%4 remember=%5")
+			.arg(target, keyType.isEmpty() ? QStringLiteral("unknown") : keyType)
+			.arg(status)
+			.arg(accept ? QStringLiteral("true") : QStringLiteral("false"))
+			.arg(remember ? QStringLiteral("true") : QStringLiteral("false"));
+	transfer->answerHostKey(accept, remember);
+}
+
+void MainWindow::onSftpTransfer() {
+	const QString profileId = selectedProfileId();
+	if (profileId.isEmpty())
+		return;
+	ConnectionProfile profile = m_store->profile(profileId);
+	if (profile.id.isEmpty())
+		return;
+	if (profile.protocol != ConnectionProtocol::Ssh) {
+		QMessageBox::warning(this, tr("SFTP Transfer"), tr("SFTP transfer requires an SSH connection profile."));
+		return;
+	}
+	if (m_sftp && !m_sftp->isFinished()) {
+		QMessageBox::warning(this, tr("SFTP Transfer"), tr("A transfer is already in progress."));
+		return;
+	}
+
+	bool ok = false;
+	const QStringList directions = { tr("Upload local file"), tr("Download remote file") };
+	const QString direction = QInputDialog::getItem(this, tr("SFTP Transfer"), tr("Direction:"),
+													directions, 0, false, &ok);
+	if (!ok || direction.isEmpty())
+		return;
+	const bool upload = (direction == directions.at(0));
+
+	QString localPath;
+	QString remotePath;
+	if (upload) {
+		localPath = QFileDialog::getOpenFileName(this, tr("Select file to upload"));
+		if (localPath.isEmpty())
+			return;
+		remotePath = QInputDialog::getText(this, tr("SFTP Transfer"), tr("Remote path:"),
+										   QLineEdit::Normal,
+										   QStringLiteral("/%1").arg(QFileInfo(localPath).fileName()), &ok)
+						 .trimmed();
+		if (!ok || remotePath.isEmpty())
+			return;
+	} else {
+		remotePath = QInputDialog::getText(this, tr("SFTP Transfer"), tr("Remote path:"),
+										   QLineEdit::Normal, QStringLiteral("/"), &ok)
+						 .trimmed();
+		if (!ok || remotePath.isEmpty())
+			return;
+		localPath = QFileDialog::getSaveFileName(this, tr("Save remote file"),
+												 QFileInfo(remotePath).fileName());
+		if (localPath.isEmpty())
+			return;
+	}
+
+	ConnectionCredentials credentials;
+	if (profile.username.trimmed().isEmpty()) {
+		bool nameOk = false;
+		const QString user = QInputDialog::getText(
+			this, tr("SSH Username"),
+			tr("Username for %1:%2:").arg(profile.host).arg(profile.port),
+			QLineEdit::Normal, QString(), &nameOk).trimmed();
+		if (!nameOk || user.isEmpty())
+			return;
+		profile.username = user;
+	}
+	if (profile.sshAuth == SshAuth::Password) {
+		bool passOk = false;
+		credentials.password = QInputDialog::getText(
+			this, tr("SSH Password"),
+			tr("Password for %1@%2:%3:").arg(profile.username, profile.host).arg(profile.port),
+			QLineEdit::Password, QString(), &passOk);
+		if (!passOk)
+			return;
+	} else {
+		bool passOk = false;
+		credentials.passphrase = QInputDialog::getText(
+			this, tr("Private Key Passphrase"),
+			tr("Passphrase for %1@%2:%3 (leave empty if the key is not encrypted):")
+				.arg(profile.username, profile.host).arg(profile.port),
+			QLineEdit::Password, QString(), &passOk);
+		if (!passOk)
+			return;
+	}
+
+	const bool resume = QMessageBox::question(this, tr("SFTP Transfer"),
+											  tr("Resume if a partial file exists?"),
+											  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+
+	SftpTransfer::Options options;
+	options.host = profile.host;
+	options.port = profile.port;
+	options.user = profile.username;
+	options.authMethod = (profile.sshAuth == SshAuth::PrivateKey) ? SftpTransfer::Options::PrivateKey
+																  : SftpTransfer::Options::Password;
+	options.password = credentials.password;
+	options.privateKeyPath = profile.privateKeyPath;
+	options.passphrase = credentials.passphrase;
+	options.hostKeyPolicy = SftpTransfer::Options::Ask;
+	options.localPath = localPath;
+	options.remotePath = remotePath;
+	options.upload = upload;
+	options.resume = resume;
+
+	qInfo(lcUi()).noquote()
+		<< QStringLiteral("sftp transfer requested: profile='%1' direction=%2 local='%3' remote='%4' resume=%5")
+				.arg(profile.name, upload ? QStringLiteral("upload") : QStringLiteral("download"),
+					 localPath, remotePath, resume ? QStringLiteral("true") : QStringLiteral("false"));
+
+	SftpTransfer *transfer = new SftpTransfer(options, this);
+	m_sftp = transfer;
+
+	connect(transfer, &SftpTransfer::stateChanged, this,
+			[this, transfer](SftpTransfer::State state, const QString &detail) {
+				qInfo(lcSession()).noquote()
+					<< QStringLiteral("sftp state changed: state=%1 detail='%2'").arg(static_cast<int>(state)).arg(detail);
+				if (!detail.isEmpty())
+					statusBar()->showMessage(detail, 5000);
+				Q_UNUSED(transfer);
+				updateActions();
+			});
+
+	connect(transfer, &SftpTransfer::statusMessage, this, [this](const QString &message) {
+		if (!message.isEmpty())
+			statusBar()->showMessage(message, 5000);
+	});
+
+	connect(transfer, &SftpTransfer::hostKeyPrompt, this,
+			[this, transfer](int status, const QString &fingerprint, const QString &keyType,
+							 const QString &host, quint16 port, bool canRemember) {
+				handleSftpHostKeyPrompt(transfer, status, fingerprint, keyType, host, port, canRemember);
+			});
+
+	connect(transfer, &SftpTransfer::progress, this,
+			[this, transfer, upload](quint64 done, quint64 total, qint64 bytesPerSec) {
+				if (!m_sftpProgress) {
+					QProgressDialog *dialog = new QProgressDialog(
+						upload ? tr("Uploading…") : tr("Downloading…"), tr("Cancel"), 0, 1000, this);
+					dialog->setWindowTitle(tr("SFTP Transfer"));
+					dialog->setWindowModality(Qt::WindowModal);
+					dialog->setMinimumDuration(0);
+					dialog->setAutoReset(false);
+					dialog->setAutoClose(false);
+					dialog->setValue(0);
+					connect(dialog, &QProgressDialog::canceled, transfer, &SftpTransfer::cancel);
+					m_sftpProgress = dialog;
+				}
+				QProgressDialog *dialog = m_sftpProgress;
+				if (!dialog)
+					return;
+				QString label;
+				if (total > 0 && total <= static_cast<quint64>(INT_MAX)) {
+					dialog->setRange(0, static_cast<int>(total));
+					dialog->setValue(static_cast<int>(done));
+					label = tr("%1 of %2 (%3%)").arg(formatByteCount(done), formatByteCount(total))
+								.arg(total > 0 ? static_cast<int>(done * 100 / total) : 100);
+				} else if (total > 0) {
+					dialog->setRange(0, 1000);
+					dialog->setValue(static_cast<int>(done * 1000 / total));
+					label = tr("%1 of %2").arg(formatByteCount(done), formatByteCount(total));
+				} else {
+					dialog->setRange(0, 0);
+					label = formatByteCount(done);
+				}
+				if (bytesPerSec > 0)
+					label += tr(" — %1/s").arg(formatByteCount(static_cast<quint64>(bytesPerSec)));
+				dialog->setLabelText(label);
+			});
+
+	connect(transfer, &SftpTransfer::finished, this,
+			[this, transfer](const QString &detail, bool success, quint64 transferred) {
+				if (m_sftpProgress) {
+					m_sftpProgress->disconnect(transfer);
+					m_sftpProgress->close();
+					m_sftpProgress->deleteLater();
+					m_sftpProgress = nullptr;
+				}
+				if (m_sftp == transfer)
+					m_sftp = nullptr;
+				const SftpTransfer::State finalState = transfer->state();
+				qInfo(lcUi()).noquote()
+					<< QStringLiteral("sftp transfer finished: state=%1 success=%2 transferred=%3 detail='%4'")
+							.arg(static_cast<int>(finalState))
+							.arg(success ? QStringLiteral("true") : QStringLiteral("false"))
+							.arg(transferred)
+							.arg(detail);
+				updateActions();
+				if (success) {
+					QMessageBox::information(this, tr("SFTP Transfer"),
+											 detail.isEmpty() ? tr("Transfer complete.") : detail);
+				} else if (finalState == SftpTransfer::Cancelled) {
+					QMessageBox::information(this, tr("SFTP Transfer"),
+											 tr("Transfer cancelled after %1.").arg(formatByteCount(transferred)));
+				} else {
+					QMessageBox::warning(this, tr("SFTP Transfer"),
+										 detail.isEmpty() ? tr("Transfer failed.") : detail);
+				}
+				transfer->deleteLater();
+			});
+
+	transfer->start();
+	updateActions();
+}
+
+void MainWindow::shutdownSftpTransfer() {
+	if (m_sftpProgress) {
+		m_sftpProgress->disconnect();
+		m_sftpProgress->close();
+		m_sftpProgress->deleteLater();
+		m_sftpProgress = nullptr;
+	}
+	if (!m_sftp)
+		return;
+	QPointer<SftpTransfer> transfer = m_sftp;
+	if (!transfer->isFinished()) {
+		transfer->cancel();
+		qInfo(lcSession()).noquote() << QStringLiteral("shutting down active SFTP transfer");
+		QElapsedTimer timer;
+		timer.start();
+		while (timer.elapsed() < 8000 && transfer && !transfer->isFinished()) {
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+			QThread::msleep(10);
+		}
+		if (transfer && !transfer->isFinished()) {
+			qWarning(lcSession()).noquote()
+				<< QStringLiteral("SFTP transfer shutdown timed out after %1 ms").arg(timer.elapsed());
+		} else {
+			qInfo(lcSession()).noquote()
+				<< QStringLiteral("SFTP transfer shut down in %1 ms").arg(timer.elapsed());
+		}
+	}
+	if (m_sftp == transfer)
+		m_sftp = nullptr;
+}
+
 void MainWindow::onTabChanged(int index) {
 	qDebug(lcUi()).noquote()
 		<< QStringLiteral("active tab changed: index=%1 count=%2")
@@ -1145,6 +1467,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 			settings.setValue(QStringLiteral("window/splitter"), m_splitter->saveState());
 		settings.setValue(QStringLiteral("window/sidebarVisible"), m_sidebar && m_sidebar->isVisible());
 	}
+	shutdownSftpTransfer();
 	shutdownSessions();
 	if (m_perf)
 		m_perf->stop();

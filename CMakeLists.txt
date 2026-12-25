@@ -159,6 +159,8 @@ add_executable(windterm_demo
     demo/session/LocalSession.h
     demo/session/SshSession.cpp
     demo/session/SshSession.h
+    demo/session/SftpTransfer.cpp
+    demo/session/SftpTransfer.h
     demo/session/TelnetSession.cpp
     demo/session/TelnetSession.h
     demo/session/TerminalSession.cpp

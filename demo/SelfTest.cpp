@@ -17,6 +17,7 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -44,6 +45,7 @@
 #include "PopupWidget.h"
 #include "ScopeGuard.h"
 #include "ScrollBar.h"
+#include "SftpTransfer.h"
 #include "SshSession.h"
 #include "Splitter.h"
 #include "TelnetProtocol.h"
@@ -1829,3 +1831,130 @@ int SelfTest::runSshProbe(QTextStream *out) {
 	out->flush();
 	return ok ? 0 : 1;
 }
+
+int SelfTest::runSftpProbe(QTextStream *out) {
+	const QString host = qEnvironmentVariable("WT_PROBE_HOST", QStringLiteral("127.0.0.1"));
+	const int portValue = qEnvironmentVariableIntValue("WT_PROBE_PORT");
+	const quint16 port = portValue > 0 ? static_cast<quint16>(portValue) : quint16(22);
+	const QString user = qEnvironmentVariable("WT_PROBE_USER");
+	const QString password = qEnvironmentVariable("WT_PROBE_PASSWORD");
+	const QString keyPath = qEnvironmentVariable("WT_PROBE_KEY");
+	const QString passphrase = qEnvironmentVariable("WT_PROBE_PASSPHRASE");
+	const QString mode = qEnvironmentVariable("WT_PROBE_SFTP_MODE", QStringLiteral("upload")).trimmed().toLower();
+	const bool upload = mode != QLatin1String("download");
+	const QString localPath = qEnvironmentVariable("WT_PROBE_SFTP_LOCAL");
+	const QString remotePath = qEnvironmentVariable("WT_PROBE_SFTP_REMOTE");
+	const QString resumeEnv = qEnvironmentVariable("WT_PROBE_SFTP_RESUME").trimmed().toLower();
+	const bool resume = !resumeEnv.isEmpty() && resumeEnv != QLatin1String("0")
+	                    && resumeEnv != QLatin1String("false") && resumeEnv != QLatin1String("no");
+	const int cancelAfterMs = qEnvironmentVariableIntValue("WT_PROBE_SFTP_CANCEL_AFTER_MS");
+	const int connectTimeout = qEnvironmentVariableIntValue("WT_PROBE_CONNECT_TIMEOUT_S");
+
+	QTemporaryDir tempDir;
+	QString knownHosts = qEnvironmentVariable("WT_PROBE_KNOWNHOSTS");
+	if (knownHosts.isEmpty()) {
+		knownHosts = tempDir.isValid() ? tempDir.filePath(QStringLiteral("known_hosts"))
+		                               : QDir(QDir::tempPath()).filePath(QStringLiteral("windterm_sftp_probe_known_hosts"));
+		QFile::remove(knownHosts);
+	}
+
+	SftpTransfer::Options options;
+	options.host = host;
+	options.port = port;
+	options.user = user;
+	if (!keyPath.isEmpty()) {
+		options.authMethod = SftpTransfer::Options::PrivateKey;
+		options.privateKeyPath = keyPath;
+		options.passphrase = passphrase;
+	} else {
+		options.authMethod = SftpTransfer::Options::Password;
+		options.password = password;
+	}
+	options.knownHostsPath = knownHosts;
+	options.hostKeyPolicy = SftpTransfer::Options::AcceptUnknown;
+	options.localPath = localPath;
+	options.remotePath = remotePath;
+	options.upload = upload;
+	options.resume = resume;
+	if (connectTimeout > 0) {
+		options.connectTimeoutSeconds = connectTimeout;
+	}
+
+	*out << "SFTP probe: " << (upload ? QStringLiteral("upload") : QStringLiteral("download"))
+	     << ' ' << localPath << " <-> " << remotePath << " on " << user << '@' << host << ':' << port
+	     << (keyPath.isEmpty() ? QStringLiteral(" (password)") : QStringLiteral(" (private key)"))
+	     << (resume ? QStringLiteral(" [resume]") : QString())
+	     << (cancelAfterMs > 0 ? QStringLiteral(" [cancel after %1 ms]").arg(cancelAfterMs) : QString())
+	     << '\n';
+	out->flush();
+
+	SftpTransfer transfer(options);
+	bool finished = false;
+	bool sawHostKeyPrompt = false;
+	qint64 lastDone = 0;
+	qint64 lastTotal = 0;
+	QObject::connect(&transfer, &SftpTransfer::stateChanged,
+	                 [out](SftpTransfer::State state, const QString &detail) {
+		                 *out << "[state] " << int(state) << ' ' << detail << '\n';
+		                 out->flush();
+	                 });
+	QObject::connect(&transfer, &SftpTransfer::statusMessage, [out](const QString &message) {
+		*out << "[status] " << message << '\n';
+		out->flush();
+	});
+	QObject::connect(&transfer, &SftpTransfer::progress,
+	                 [out, &lastDone, &lastTotal](quint64 done, quint64 total, qint64 bytesPerSec) {
+		                 lastDone = static_cast<qint64>(done);
+		                 lastTotal = static_cast<qint64>(total);
+		                 *out << "[progress] " << done << '/' << total << " rate=" << bytesPerSec << " B/s\n";
+		                 out->flush();
+	                 });
+	QObject::connect(&transfer, &SftpTransfer::hostKeyPrompt,
+	                 [&transfer, &sawHostKeyPrompt](int, const QString &, const QString &,
+	                                                const QString &, quint16, bool) {
+		                 sawHostKeyPrompt = true;
+		                 transfer.answerHostKey(true, false);
+	                 });
+	QObject::connect(&transfer, &SftpTransfer::finished,
+	                 [out, &finished](const QString &detail, bool success, quint64 transferred) {
+		                 *out << "[finished] success=" << (success ? 1 : 0) << " transferred=" << transferred
+		                      << " detail='" << detail << "'\n";
+		                 out->flush();
+		                 finished = true;
+	                 });
+
+	transfer.start();
+
+	// Host-key prompts are normally answered by hostKeyPolicy=AcceptUnknown; if a
+	// prompt still appears, answer it through the slot while waiting.
+	if (cancelAfterMs > 0) {
+		QTimer::singleShot(cancelAfterMs, &transfer, [&transfer]() {
+			transfer.cancel();
+		});
+	}
+
+	const int waitMs = cancelAfterMs > 0 ? 30000 : 180000;
+	const bool ended = waitUntil([&]() { return finished; }, waitMs);
+	if (!ended) {
+		*out << "SFTP PROBE RESULT: TIMEOUT (no finished signal)\n";
+		out->flush();
+		transfer.cancel();
+		waitUntil([&]() { return finished; }, 12000);
+		*out << "final state=" << int(transfer.state()) << " detail='" << transfer.stateDetail()
+		     << "' transferred=" << transfer.transferred() << '\n';
+		out->flush();
+		return 1;
+	}
+
+	const SftpTransfer::State finalState = transfer.state();
+	const bool cancelledExpected = cancelAfterMs > 0;
+	const bool ok = cancelledExpected ? (finalState == SftpTransfer::Cancelled)
+	                                  : (finalState == SftpTransfer::Finished);
+	*out << "final state=" << int(finalState) << " detail='" << transfer.stateDetail()
+	     << "' transferred=" << transfer.transferred()
+	     << (sawHostKeyPrompt ? " (host key prompt)" : "") << '\n';
+	*out << (ok ? "SFTP PROBE RESULT: OK\n" : "SFTP PROBE RESULT: FAILED\n");
+	out->flush();
+	return ok ? 0 : 1;
+}
+
