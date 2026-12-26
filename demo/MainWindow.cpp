@@ -5,6 +5,7 @@
 #include "Logging.h"
 #include "PerformanceMonitor.h"
 #include "TerminalTab.h"
+#include "Theme.h"
 #include "session/SftpTransfer.h"
 #include "session/TerminalSession.h"
 #include "terminal/TerminalEmulator.h"
@@ -446,6 +447,12 @@ void MainWindow::createActions() {
 	m_actToggleSidebar->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+B")));
 	connect(m_actToggleSidebar, &QAction::triggered, this, &MainWindow::onToggleSidebar);
 
+	m_actDarkTheme = new QAction(tr("Dark Theme"), this);
+	m_actDarkTheme->setCheckable(true);
+	m_actDarkTheme->setChecked(ThemeSupport::current(qApp) == Theme::Dark);
+	m_actDarkTheme->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
+	connect(m_actDarkTheme, &QAction::triggered, this, &MainWindow::onToggleDarkTheme);
+
 	// --- Session ---
 	m_actReconnect = new QAction(tr("Reconnect"), this);
 	m_actReconnect->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+R")));
@@ -508,6 +515,7 @@ void MainWindow::createMenus() {
 	viewMenu->addAction(m_actZoomReset);
 	viewMenu->addSeparator();
 	viewMenu->addAction(m_actToggleSidebar);
+	viewMenu->addAction(m_actDarkTheme);
 
 	QMenu *sessionMenu = menuBar()->addMenu(tr("&Session"));
 	sessionMenu->addAction(m_actReconnect);
@@ -674,6 +682,8 @@ void MainWindow::updateActions() {
 		m_actResetTerminal->setEnabled(hasTab);
 	if (m_actToggleSidebar)
 		m_actToggleSidebar->setChecked(m_sidebar && m_sidebar->isVisible());
+	if (m_actDarkTheme)
+		m_actDarkTheme->setChecked(ThemeSupport::current(qApp) == Theme::Dark);
 
 	if (m_actConnectSelected)
 		m_actConnectSelected->setEnabled(!selectedProfileId().isEmpty());
@@ -1490,6 +1500,15 @@ void MainWindow::onToggleSidebar() {
 	} else if (TerminalTab *tab = currentTerminalTab()) {
 		tab->view()->focusTerminal();
 	}
+	updateActions();
+}
+
+void MainWindow::onToggleDarkTheme() {
+	const Theme next = ThemeSupport::toggled(ThemeSupport::current(qApp));
+	ThemeSupport::apply(qApp, next);
+	QSettings settings;
+	settings.setValue(QStringLiteral("appearance/theme"), ThemeSupport::name(next));
+	qInfo(lcUi()).noquote() << QStringLiteral("theme switched: %1").arg(ThemeSupport::name(next));
 	updateActions();
 }
 

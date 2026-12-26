@@ -65,6 +65,7 @@ private slots:
     void onClearScrollback();
     void onResetTerminal();
     void onToggleSidebar();
+    void onToggleDarkTheme();
     void onShowTelnetInspector();
     void onShowCryptoUtilities();
     void onShowWidgets();
@@ -151,6 +152,7 @@ private:
     QAction *m_actClearScrollback = nullptr;
     QAction *m_actResetTerminal = nullptr;
     QAction *m_actToggleSidebar = nullptr;
+    QAction *m_actDarkTheme = nullptr;
 
     // Diagnostics: Telnet inspector
     QPointer<QWidget> m_telnetTab;

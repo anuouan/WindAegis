@@ -177,6 +177,8 @@ add_executable(windterm_demo
     demo/SelfTest.h
     demo/TerminalTab.cpp
     demo/TerminalTab.h
+    demo/Theme.cpp
+    demo/Theme.h
     demo/main.cpp
     demo/session/LocalSession.cpp
     demo/session/LocalSession.h

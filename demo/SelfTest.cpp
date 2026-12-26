@@ -12,6 +12,8 @@
 #include <QLabel>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QStyle>
+#include <QStyleFactory>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -52,6 +54,7 @@
 #include "TelnetSession.h"
 #include "TerminalEmulator.h"
 #include "TerminalView.h"
+#include "Theme.h"
 #include "ThreadLocal.h"
 
 namespace {
@@ -105,6 +108,7 @@ int SelfTest::runAll(QTextStream *out) {
 		{ QStringLiteral("Logging (levels/rotation/categories)"), checkLogging() },
 		{ QStringLiteral("PerformanceMonitor (counters/heartbeat)"), checkPerformanceMonitor() },
 		{ QStringLiteral("Session option validation"), checkSessionOptions() },
+		{ QStringLiteral("Theme (dark/light palette)"), checkTheme() },
 	};
 
 	int failures = 0;
@@ -1745,6 +1749,63 @@ QString SelfTest::checkSessionOptions() {
 	error = checkSftpFailure(sftp, QStringLiteral("No remote path configured."),
 							 QStringLiteral("sftp remotePath empty"));
 	return error;
+}
+
+QString SelfTest::checkTheme() {
+	Theme parsed = Theme::Light;
+	if (!ThemeSupport::parse(QStringLiteral("dark"), &parsed) || parsed != Theme::Dark)
+		return QStringLiteral("parse('dark') did not select Dark");
+	if (!ThemeSupport::parse(QStringLiteral(" LIGHT "), &parsed) || parsed != Theme::Light)
+		return QStringLiteral("parse(' LIGHT ') did not select Light");
+	if (ThemeSupport::parse(QStringLiteral("solarized"), &parsed))
+		return QStringLiteral("parse accepted an unknown theme");
+	if (ThemeSupport::name(Theme::Dark) != QLatin1String("dark"))
+		return QStringLiteral("name(Dark) is not 'dark'");
+	if (ThemeSupport::toggled(Theme::Dark) != Theme::Light || ThemeSupport::toggled(Theme::Light) != Theme::Dark)
+		return QStringLiteral("toggled() is not an involution");
+
+	// Fusion must be available: ThemeSupport::apply relies on it.
+	QApplication *app = qobject_cast<QApplication *>(QCoreApplication::instance());
+	if (!app)
+		return QStringLiteral("no QApplication instance");
+	if (!QStyleFactory::keys().contains(QStringLiteral("Fusion"), Qt::CaseInsensitive))
+		return QStringLiteral("Fusion style is not available");
+
+	const Theme original = ThemeSupport::current(app);
+	for (const Theme theme : { Theme::Dark, Theme::Light }) {
+		ThemeSupport::apply(app, theme);
+		if (ThemeSupport::current(app) != theme)
+			return QStringLiteral("current() does not report the applied theme '%1'").arg(ThemeSupport::name(theme));
+		const QPalette pal = app->palette();
+		const int windowValue = pal.color(QPalette::Window).lightness();
+		const int textValue = pal.color(QPalette::WindowText).lightness();
+		if (theme == Theme::Dark) {
+			if (windowValue > 80)
+				return QStringLiteral("dark Window colour is too light (lightness=%1)").arg(windowValue);
+			if (textValue < 150)
+				return QStringLiteral("dark WindowText colour is too dark (lightness=%1)").arg(textValue);
+			if (app->styleSheet().isEmpty())
+				return QStringLiteral("dark style sheet is empty");
+			const int baseValue = pal.color(QPalette::Base).lightness();
+			if (baseValue > 80)
+				return QStringLiteral("dark Base colour is too light (lightness=%1)").arg(baseValue);
+		} else {
+			if (windowValue < 150)
+				return QStringLiteral("light Window colour is too dark (lightness=%1)").arg(windowValue);
+			if (!app->styleSheet().isEmpty())
+				return QStringLiteral("light style sheet should be empty");
+		}
+		// With a style sheet active Qt wraps the Fusion style in a private
+		// style-sheet proxy, so accept the proxy name as well.
+		const QByteArray styleClass = app->style()->metaObject()->className();
+		if (!styleClass.contains("Fusion") && styleClass != "QStyleSheetStyle") {
+			return QStringLiteral("style '%1' is neither Fusion nor its style-sheet proxy")
+				.arg(QString::fromLatin1(styleClass));
+		}
+	}
+	// Restore the theme that was active before the test ran.
+	ThemeSupport::apply(app, original);
+	return QString();
 }
 
 int SelfTest::runSshProbe(QTextStream *out) {

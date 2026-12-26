@@ -2,6 +2,7 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QSettings>
 #include <QSysInfo>
 #include <QTextStream>
 #include <QTimer>
@@ -14,6 +15,7 @@
 #include "PerformanceMonitor.h"
 #include "SelfTest.h"
 #include "SshSession.h"
+#include "Theme.h"
 
 namespace {
 
@@ -90,6 +92,11 @@ int main(int argc, char *argv[]) {
 		QStringLiteral("Deliberately raise an access violation after startup to verify the crash "
 					   "dump handler (diagnostic; the process terminates).")
 	);
+	const QCommandLineOption themeOption(
+		QStringLiteral("theme"),
+		QStringLiteral("Widget colour scheme: light or dark (default: saved preference, otherwise light)."),
+		QStringLiteral("name")
+	);
 	parser.addOption(selfTestOption);
 	parser.addOption(sshProbeOption);
 	parser.addOption(sftpProbeOption);
@@ -99,6 +106,7 @@ int main(int argc, char *argv[]) {
 	parser.addOption(noConsoleLogOption);
 	parser.addOption(perfIntervalOption);
 	parser.addOption(crashProbeOption);
+	parser.addOption(themeOption);
 	parser.process(app);
 
 	Log::Options logOptions;
@@ -134,6 +142,22 @@ int main(int argc, char *argv[]) {
 			deferredWarnings.append(QStringLiteral("invalid --perf-interval '%1'; falling back to 5000 ms")
 										.arg(parser.value(perfIntervalOption)));
 			perfInterval = 5000;
+		}
+	}
+
+	// Resolve the widget theme: saved preference first, then --theme override.
+	Theme theme = Theme::Light;
+	{
+		QSettings settings;
+		ThemeSupport::parse(settings.value(QStringLiteral("appearance/theme")).toString(), &theme);
+	}
+	if (parser.isSet(themeOption)) {
+		Theme requested = theme;
+		if (ThemeSupport::parse(parser.value(themeOption), &requested)) {
+			theme = requested;
+		} else {
+			deferredWarnings.append(QStringLiteral("invalid --theme '%1'; keeping '%2'")
+										.arg(parser.value(themeOption), ThemeSupport::name(theme)));
 		}
 	}
 
@@ -199,6 +223,9 @@ int main(int argc, char *argv[]) {
 		*invalid = 1;
 		return 3;
 	}
+
+	ThemeSupport::apply(&app, theme);
+	qInfo(lcUi()).noquote() << QStringLiteral("theme applied: %1").arg(ThemeSupport::name(theme));
 
 	MainWindow window(nullptr, perfInterval);
 	window.show();
