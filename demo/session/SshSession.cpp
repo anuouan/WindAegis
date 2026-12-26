@@ -146,7 +146,7 @@ void SshSessionWorker::run()
     };
 
     if (!SshSession::ensureLibsshInitialized()) {
-        failNow(QStringLiteral("Failed to initialize libssh."));
+        failNow(tr("Failed to initialize libssh."));
         return;
     }
 
@@ -196,10 +196,10 @@ void SshSessionWorker::run()
         ++attempt;
 
         if (attempt > 1) {
-            emit status(QStringLiteral("Reconnecting to %1:%2… (attempt %3)")
+            emit status(tr("Reconnecting to %1:%2… (attempt %3)")
                             .arg(m_options.host).arg(m_options.port).arg(attempt - 1));
         } else {
-            emit status(QStringLiteral("Connecting to %1:%2…").arg(m_options.host).arg(m_options.port));
+            emit status(tr("Connecting to %1:%2…").arg(m_options.host).arg(m_options.port));
         }
         qInfo(lcSession()).noquote() << "ssh connect attempt" << attempt
                                      << "endpoint=" << QStringLiteral("%1@%2:%3")
@@ -209,7 +209,7 @@ void SshSessionWorker::run()
         ssh_session session = ssh_new();
         if (session == nullptr) {
             qWarning(lcSession()).noquote() << "ssh_new failed";
-            failNow(QStringLiteral("Failed to allocate an SSH session."));
+            failNow(tr("Failed to allocate an SSH session."));
             return;
         }
 
@@ -266,7 +266,7 @@ void SshSessionWorker::run()
             rc = ssh_options_set(session, SSH_OPTIONS_KNOWNHOSTS, knownHosts.constData());
 
         if (rc != SSH_OK) {
-            const QString message = QStringLiteral("Invalid SSH options: %1")
+            const QString message = tr("Invalid SSH options: %1")
                                         .arg(fromSshString(ssh_get_error(session)));
             qWarning(lcSession()).noquote() << "ssh options rejected:" << message;
             cleanup(nullptr, false);
@@ -276,7 +276,7 @@ void SshSessionWorker::run()
 
         if (ssh_connect(session) != SSH_OK) {
             const QString detail = sshErrorDetail(session);
-            const QString message = QStringLiteral("Connection failed: %1").arg(detail);
+            const QString message = tr("Connection failed: %1").arg(detail);
             qWarning(lcSession()).noquote() << "ssh_connect failed:" << detail;
             cleanup(nullptr, false);
             // A failed connect is transient: retry if we already had a session,
@@ -286,8 +286,8 @@ void SshSessionWorker::run()
                 continue;
             }
             if (m_stop.load()) {
-                emit failed(QStringLiteral("Connection cancelled."));
-                finish(QStringLiteral("Disconnected"), false);
+                emit failed(tr("Connection cancelled."));
+                finish(tr("Disconnected"), false);
             } else {
                 failNow(message);
             }
@@ -306,10 +306,10 @@ void SshSessionWorker::run()
         {
             const enum ssh_known_hosts_e known = ssh_session_is_known_server(session);
             if (known == SSH_KNOWN_HOSTS_OK) {
-                emit status(QStringLiteral("Host key verified."));
+                emit status(tr("Host key verified."));
                 qInfo(lcSession()).noquote() << "host key verified";
             } else if (known == SSH_KNOWN_HOSTS_ERROR) {
-                hostKeyFailure = QStringLiteral("Host key verification failed: %1")
+                hostKeyFailure = tr("Host key verification failed: %1")
                                      .arg(fromSshString(ssh_get_error(session)));
                 qWarning(lcSession()).noquote() << "host key verification error:" << hostKeyFailure;
             } else {
@@ -352,13 +352,13 @@ void SshSessionWorker::run()
                         hostKeyCancelled = true;
                     } else {
                         hostKeyRejected = true;
-                        hostKeyFailure = QStringLiteral("Host key was rejected.");
+                        hostKeyFailure = tr("Host key was rejected.");
                     }
                     qWarning(lcSession()).noquote() << "host key not accepted";
                 } else {
                     if (remember && canRemember) {
                         if (ssh_session_update_known_hosts(session) != SSH_OK)
-                            emit status(QStringLiteral("Warning: could not save host key to known_hosts: %1")
+                            emit status(tr("Warning: could not save host key to known_hosts: %1")
                                             .arg(fromSshString(ssh_get_error(session))));
                     }
                 }
@@ -367,8 +367,8 @@ void SshSessionWorker::run()
 
         if (hostKeyCancelled) {
             cleanup(nullptr, false);
-            emit failed(QStringLiteral("Connection cancelled."));
-            finish(QStringLiteral("Disconnected"), false);
+            emit failed(tr("Connection cancelled."));
+            finish(tr("Disconnected"), false);
             return;
         }
         if (hostKeyRejected || !hostKeyFailure.isEmpty()) {
@@ -379,13 +379,13 @@ void SshSessionWorker::run()
 
         if (m_stop.load()) {
             cleanup(nullptr, false);
-            emit failed(QStringLiteral("Connection cancelled."));
-            finish(QStringLiteral("Disconnected"), false);
+            emit failed(tr("Connection cancelled."));
+            finish(tr("Disconnected"), false);
             return;
         }
 
         // --- Authentication ---------------------------------------------
-        emit status(QStringLiteral("Authenticating…"));
+        emit status(tr("Authenticating…"));
         bool authCancelled = false;
         bool authPermanentFailure = false;
         QString authFailure;
@@ -403,7 +403,7 @@ void SshSessionWorker::run()
                     // buffer, so reporting ssh_get_error() here would surface a
                     // stale message from the earlier userauth_none() attempt.
                     authPermanentFailure = true;
-                    authFailure = QStringLiteral(
+                    authFailure = tr(
                                       "Could not load private key '%1' "
                                       "(check the file path, passphrase and key format).")
                                       .arg(m_options.privateKeyPath);
@@ -440,7 +440,7 @@ void SshSessionWorker::run()
                         authCancelled = true;
                     } else {
                         authPermanentFailure = true;
-                        authFailure = QStringLiteral("Authentication failed: %1")
+                        authFailure = tr("Authentication failed: %1")
                                           .arg(fromSshString(ssh_get_error(session)));
                     }
                 }
@@ -450,8 +450,8 @@ void SshSessionWorker::run()
         }
         if (authCancelled) {
             cleanup(nullptr, false);
-            emit failed(QStringLiteral("Connection cancelled."));
-            finish(QStringLiteral("Disconnected"), false);
+            emit failed(tr("Connection cancelled."));
+            finish(tr("Disconnected"), false);
             return;
         }
         if (authPermanentFailure) {
@@ -467,7 +467,7 @@ void SshSessionWorker::run()
         // --- Shell channel -----------------------------------------------
         ssh_channel channel = ssh_channel_new(session);
         if (channel == nullptr) {
-            const QString message = QStringLiteral("Failed to open SSH channel: %1")
+            const QString message = tr("Failed to open SSH channel: %1")
                                         .arg(fromSshString(ssh_get_error(session)));
             qWarning(lcSession()).noquote() << "channel alloc failed:" << message;
             cleanup(nullptr, false);
@@ -476,8 +476,8 @@ void SshSessionWorker::run()
                 continue;
             }
             if (m_stop.load()) {
-                emit failed(QStringLiteral("Connection cancelled."));
-                finish(QStringLiteral("Disconnected"), false);
+                emit failed(tr("Connection cancelled."));
+                finish(tr("Disconnected"), false);
             } else {
                 failNow(message);
             }
@@ -487,15 +487,15 @@ void SshSessionWorker::run()
         QString channelFailure;
         bool channelFailed = false;
         if (ssh_channel_open_session(channel) != SSH_OK) {
-            channelFailure = QStringLiteral("Failed to open SSH session: %1")
+            channelFailure = tr("Failed to open SSH session: %1")
                                  .arg(fromSshString(ssh_get_error(session)));
             channelFailed = true;
         } else if (ssh_channel_request_pty_size(channel, term.constData(), columns, rows) != SSH_OK) {
-            channelFailure = QStringLiteral("Failed to request a PTY: %1")
+            channelFailure = tr("Failed to request a PTY: %1")
                                  .arg(fromSshString(ssh_get_error(session)));
             channelFailed = true;
         } else if (ssh_channel_request_shell(channel) != SSH_OK) {
-            channelFailure = QStringLiteral("Failed to start a remote shell: %1")
+            channelFailure = tr("Failed to start a remote shell: %1")
                                  .arg(fromSshString(ssh_get_error(session)));
             channelFailed = true;
         }
@@ -508,8 +508,8 @@ void SshSessionWorker::run()
                 continue;
             }
             if (m_stop.load()) {
-                emit failed(QStringLiteral("Connection cancelled."));
-                finish(QStringLiteral("Disconnected"), false);
+                emit failed(tr("Connection cancelled."));
+                finish(tr("Disconnected"), false);
             } else {
                 failNow(channelFailure);
             }
@@ -520,7 +520,7 @@ void SshSessionWorker::run()
         // Reset reconnect backoff after a successful connection.
         reconnectDelayMs = m_options.reconnectInitialDelayMs > 0 ? m_options.reconnectInitialDelayMs
                                                                 : kDefaultReconnectInitialDelayMs;
-        emit connected(QStringLiteral("Connected to %1@%2:%3")
+        emit connected(tr("Connected to %1@%2:%3")
                            .arg(m_options.user, m_options.host).arg(m_options.port));
         qInfo(lcSession()).noquote() << "ssh shell ready"
                                      << QStringLiteral("attempt=") + QString::number(attempt);
@@ -558,7 +558,7 @@ void SshSessionWorker::run()
 
             if (!sessionHealthy(session)) {
                 transportLoss = true;
-                failure = QStringLiteral("Connection lost: %1").arg(sshErrorDetail(session));
+                failure = tr("Connection lost: %1").arg(sshErrorDetail(session));
                 break;
             }
 
@@ -583,7 +583,7 @@ void SshSessionWorker::run()
                     } else {
                         transportLoss = true;
                         transportErrorCode = code;
-                        failure = QStringLiteral("Write failed: %1").arg(sshErrorDetail(session));
+                        failure = tr("Write failed: %1").arg(sshErrorDetail(session));
                     }
                     writeFailed = true;
                     break;
@@ -612,7 +612,7 @@ void SshSessionWorker::run()
                     remoteClosed = true;
                 } else {
                     transportLoss = true;
-                    failure = QStringLiteral("Read failed: %1").arg(sshErrorDetail(session));
+                    failure = tr("Read failed: %1").arg(sshErrorDetail(session));
                 }
                 break;
             } else if (n == 0 && ssh_channel_is_eof(channel)) {
@@ -624,7 +624,7 @@ void SshSessionWorker::run()
                     remoteClosed = true;
                 } else {
                     transportLoss = true;
-                    failure = QStringLiteral("Read failed: %1").arg(sshErrorDetail(session));
+                    failure = tr("Read failed: %1").arg(sshErrorDetail(session));
                 }
                 break;
             }
@@ -645,7 +645,7 @@ void SshSessionWorker::run()
                 const qint64 idleFor = now - lastInboundAt;
                 if (idleFor >= keepaliveIntervalMs * 3) {
                     transportLoss = true;
-                    failure = QStringLiteral("Connection timed out (no response from server).");
+                    failure = tr("Connection timed out (no response from server).");
                     break;
                 }
                 if (idleFor >= keepaliveIntervalMs
@@ -671,7 +671,7 @@ void SshSessionWorker::run()
                             }
                         } else {
                             transportLoss = true;
-                            failure = QStringLiteral("Connection lost during keepalive: %1")
+                            failure = tr("Connection lost during keepalive: %1")
                                           .arg(sshErrorDetail(session));
                             break;
                         }
@@ -698,7 +698,7 @@ void SshSessionWorker::run()
 
         if (stopped) {
             cleanup(channel, true);
-            finish(QStringLiteral("Disconnected"), true);
+            finish(tr("Disconnected"), true);
             return;
         }
 
@@ -707,7 +707,7 @@ void SshSessionWorker::run()
             cleanup(channel, false);
             channel = nullptr;
 
-            const QString message = failure.isEmpty() ? QStringLiteral("Connection lost.") : failure;
+            const QString message = failure.isEmpty() ? tr("Connection lost.") : failure;
             qWarning(lcSession()).noquote() << "ssh transport lost:" << message;
 
             // Clear stale input queued for the dead connection so it is not
@@ -730,14 +730,14 @@ void SshSessionWorker::run()
         cleanup(channel, false);
         channel = nullptr;
         if (remoteClosed)
-            finish(QStringLiteral("Connection closed by remote host"), true);
+            finish(tr("Connection closed by remote host"), true);
         else
-            finish(QStringLiteral("Connection closed"), true);
+            finish(tr("Connection closed"), true);
         return;
     }
 
     // stop was requested before/during the attempt loop.
-    finish(QStringLiteral("Disconnected"), true);
+    finish(tr("Disconnected"), true);
 }
 
 // ---------------------------------------------------------------------------
@@ -803,7 +803,7 @@ bool SshSession::resolveKnownHosts(QString *path, QString *error)
     const QFileInfo info(file);
     if (!QDir().mkpath(info.absolutePath())) {
         if (error)
-            *error = QStringLiteral("Cannot create directory '%1' for known_hosts.").arg(info.absolutePath());
+            *error = tr("Cannot create directory '%1' for known_hosts.").arg(info.absolutePath());
         return false;
     }
     if (path)
@@ -817,21 +817,21 @@ void SshSession::start()
         return;
 
     if (m_options.host.trimmed().isEmpty()) {
-        const QString detail = QStringLiteral("No host configured.");
+        const QString detail = tr("No host configured.");
         m_failure = detail;
         setState(Failed, detail);
         emitFinished();
         return;
     }
     if (m_options.port == 0) {
-        const QString detail = QStringLiteral("Invalid port: 0 (expected 1-65535).");
+        const QString detail = tr("Invalid port: 0 (expected 1-65535).");
         m_failure = detail;
         setState(Failed, detail);
         emitFinished();
         return;
     }
     if (m_options.connectTimeoutSeconds < 0) {
-        const QString detail = QStringLiteral("Invalid connect timeout: %1 seconds (expected 0 or greater).")
+        const QString detail = tr("Invalid connect timeout: %1 seconds (expected 0 or greater).")
                                    .arg(m_options.connectTimeoutSeconds);
         m_failure = detail;
         setState(Failed, detail);
@@ -874,7 +874,7 @@ void SshSession::start()
     m_closeDetail.clear();
     m_pendingHostKeyId = 0;
 
-    setState(Connecting, QStringLiteral("Connecting to %1:%2…").arg(m_workerOptions.host).arg(m_workerOptions.port));
+    setState(Connecting, tr("Connecting to %1:%2…").arg(m_workerOptions.host).arg(m_workerOptions.port));
 
     m_thread = new QThread();
     m_thread->setObjectName(QStringLiteral("SshSessionThread"));
@@ -905,7 +905,7 @@ void SshSession::start()
 void SshSession::stop()
 {
     if (state() == Idle) {
-        setState(Closed, QStringLiteral("Disconnected"));
+        setState(Closed, tr("Disconnected"));
         emitFinished();
         return;
     }
@@ -913,7 +913,7 @@ void SshSession::stop()
         return;
 
     m_stopRequested = true;
-    setState(Disconnecting, QStringLiteral("Disconnecting…"));
+    setState(Disconnecting, tr("Disconnecting…"));
 
     if (m_worker) {
         if (m_pendingHostKeyId != 0) {
@@ -926,7 +926,7 @@ void SshSession::stop()
     if (!m_thread) {
         if (!m_finalStateSet) {
             m_finalStateSet = true;
-            setState(Closed, QStringLiteral("Disconnected"));
+            setState(Closed, tr("Disconnected"));
         }
         emitFinished();
     }
@@ -1020,14 +1020,14 @@ void SshSession::onWorkerFinished(const QString &detail, bool success)
 
     const bool userStopped = m_stopRequested || state() == Disconnecting;
     if (userStopped) {
-        m_closeDetail = detail.isEmpty() ? QStringLiteral("Disconnected") : detail;
+        m_closeDetail = detail.isEmpty() ? tr("Disconnected") : detail;
         setState(Closed, m_closeDetail);
     } else if (success) {
-        m_closeDetail = detail.isEmpty() ? QStringLiteral("Connection closed") : detail;
+        m_closeDetail = detail.isEmpty() ? tr("Connection closed") : detail;
         setState(Closed, m_closeDetail);
     } else {
         const QString message = m_failure.isEmpty() ? detail : m_failure;
-        m_closeDetail = message.isEmpty() ? QStringLiteral("Connection failed") : message;
+        m_closeDetail = message.isEmpty() ? tr("Connection failed") : message;
         setState(Failed, m_closeDetail);
     }
     // finished() is emitted from onThreadFinished once the worker thread has ended.

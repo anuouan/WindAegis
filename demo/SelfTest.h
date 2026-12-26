@@ -30,6 +30,7 @@ public:
 	static QString checkPerformanceMonitor();
 	static QString checkSessionOptions();
 	static QString checkTheme();
+	static QString checkLocalization();
 
 	// Connects to an SSH server described by WT_PROBE_* environment variables,
 	// runs a probe command through SshSession + TerminalEmulator and prints the

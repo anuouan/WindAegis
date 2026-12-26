@@ -11,6 +11,7 @@
 
 #include "CrashHandler.h"
 #include "Logging.h"
+#include "Localization.h"
 #include "MainWindow.h"
 #include "PerformanceMonitor.h"
 #include "SelfTest.h"
@@ -97,6 +98,11 @@ int main(int argc, char *argv[]) {
 		QStringLiteral("Widget colour scheme: light or dark (default: saved preference, otherwise light)."),
 		QStringLiteral("name")
 	);
+	const QCommandLineOption langOption(
+		QStringLiteral("lang"),
+		QStringLiteral("UI language: zh (Simplified Chinese, default) or en (English)."),
+		QStringLiteral("name")
+	);
 	parser.addOption(selfTestOption);
 	parser.addOption(sshProbeOption);
 	parser.addOption(sftpProbeOption);
@@ -107,6 +113,7 @@ int main(int argc, char *argv[]) {
 	parser.addOption(perfIntervalOption);
 	parser.addOption(crashProbeOption);
 	parser.addOption(themeOption);
+	parser.addOption(langOption);
 	parser.process(app);
 
 	Log::Options logOptions;
@@ -161,6 +168,23 @@ int main(int argc, char *argv[]) {
 		}
 	}
 
+	// Resolve the UI language: saved preference first, then --lang override.
+	// Simplified Chinese is the default when nothing has been saved yet.
+	Language language = LocalizationSupport::defaultLanguage();
+	{
+		QSettings settings;
+		LocalizationSupport::parse(settings.value(QStringLiteral("appearance/language")).toString(), &language);
+	}
+	if (parser.isSet(langOption)) {
+		Language requested = language;
+		if (LocalizationSupport::parse(parser.value(langOption), &requested)) {
+			language = requested;
+		} else {
+			deferredWarnings.append(QStringLiteral("invalid --lang '%1'; keeping '%2'")
+										.arg(parser.value(langOption), LocalizationSupport::name(language)));
+		}
+	}
+
 	Log::init(logOptions);
 	for (const QString &warning : deferredWarnings)
 		qWarning(lcApp()).noquote() << warning;
@@ -178,6 +202,11 @@ int main(int argc, char *argv[]) {
 	qInfo(lcApp()).noquote()
 		<< QStringLiteral("crash handler installed: dump directory='%1'")
 			   .arg(QDir::toNativeSeparators(CrashHandler::defaultDumpDirectory()));
+
+	// Install the UI translator before any session, dialog or window is built so
+	// every tr() lookup (including the self-test) sees the selected language.
+	LocalizationSupport::apply(&app, language);
+	qInfo(lcUi()).noquote() << QStringLiteral("language applied: %1").arg(LocalizationSupport::name(language));
 
 	// Initialize libssh once for the lifetime of the process. SshSession also
 	// calls this lazily, so the explicit call here simply makes startup and any

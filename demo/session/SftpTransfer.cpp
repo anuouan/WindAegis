@@ -171,7 +171,7 @@ void SftpTransferWorker::run()
     };
 
     if (!SshSession::ensureLibsshInitialized()) {
-        failNow(QStringLiteral("Failed to initialize libssh."));
+        failNow(tr("Failed to initialize libssh."));
         return;
     }
 
@@ -184,7 +184,7 @@ void SftpTransferWorker::run()
     ssh_session session = ssh_new();
     if (session == nullptr) {
         qWarning(lcSession()).noquote() << "sftp ssh_new failed";
-        failNow(QStringLiteral("Failed to allocate an SSH session."));
+        failNow(tr("Failed to allocate an SSH session."));
         return;
     }
 
@@ -220,7 +220,7 @@ void SftpTransferWorker::run()
         rc = ssh_options_set(session, SSH_OPTIONS_KNOWNHOSTS, knownHosts.constData());
 
     if (rc != SSH_OK) {
-        const QString message = QStringLiteral("Invalid SSH options: %1")
+        const QString message = tr("Invalid SSH options: %1")
                                     .arg(fromSshString(ssh_get_error(session)));
         qWarning(lcSession()).noquote() << "sftp ssh options rejected:" << message;
         teardownTransport();
@@ -230,12 +230,12 @@ void SftpTransferWorker::run()
 
     if (ssh_connect(session) != SSH_OK) {
         const QString detail = sshErrorDetail(session);
-        const QString message = QStringLiteral("Connection failed: %1").arg(detail);
+        const QString message = tr("Connection failed: %1").arg(detail);
         qWarning(lcSession()).noquote() << "sftp ssh_connect failed:" << detail;
         teardownTransport();
         if (m_stop.load()) {
-            emit failed(QStringLiteral("Cancelled"));
-            finish(QStringLiteral("Cancelled"), false);
+            emit failed(tr("Cancelled"));
+            finish(tr("Cancelled"), false);
         } else {
             failNow(message);
         }
@@ -250,8 +250,8 @@ void SftpTransferWorker::run()
 
     if (m_stop.load()) {
         teardownTransport();
-        emit failed(QStringLiteral("Cancelled"));
-        finish(QStringLiteral("Cancelled"), false);
+        emit failed(tr("Cancelled"));
+        finish(tr("Cancelled"), false);
         return;
     }
 
@@ -263,9 +263,9 @@ void SftpTransferWorker::run()
 
         const enum ssh_known_hosts_e known = ssh_session_is_known_server(session);
         if (known == SSH_KNOWN_HOSTS_OK) {
-            emit status(QStringLiteral("Host key verified."));
+            emit status(tr("Host key verified."));
         } else if (known == SSH_KNOWN_HOSTS_ERROR) {
-            hostKeyFailure = QStringLiteral("Host key verification failed: %1")
+            hostKeyFailure = tr("Host key verification failed: %1")
                                  .arg(fromSshString(ssh_get_error(session)));
             qWarning(lcSession()).noquote() << "sftp host key verification error:" << hostKeyFailure;
         } else {
@@ -308,12 +308,12 @@ void SftpTransferWorker::run()
                     hostKeyCancelled = true;
                 } else {
                     hostKeyRejected = true;
-                    hostKeyFailure = QStringLiteral("Host key was rejected.");
+                    hostKeyFailure = tr("Host key was rejected.");
                 }
                 qWarning(lcSession()).noquote() << "sftp host key not accepted";
             } else if (remember && canRemember) {
                 if (ssh_session_update_known_hosts(session) != SSH_OK) {
-                    emit status(QStringLiteral("Warning: could not save host key to known_hosts: %1")
+                    emit status(tr("Warning: could not save host key to known_hosts: %1")
                                     .arg(fromSshString(ssh_get_error(session))));
                 }
             }
@@ -321,8 +321,8 @@ void SftpTransferWorker::run()
 
         if (hostKeyCancelled) {
             teardownTransport();
-            emit failed(QStringLiteral("Cancelled"));
-            finish(QStringLiteral("Cancelled"), false);
+            emit failed(tr("Cancelled"));
+            finish(tr("Cancelled"), false);
             return;
         }
         if (hostKeyRejected || !hostKeyFailure.isEmpty()) {
@@ -333,7 +333,7 @@ void SftpTransferWorker::run()
     }
 
     // --- Authentication ---------------------------------------------------
-    emit status(QStringLiteral("Authenticating…"));
+    emit status(tr("Authenticating…"));
     {
         bool authCancelled = false;
         bool authPermanentFailure = false;
@@ -385,7 +385,7 @@ void SftpTransferWorker::run()
                         authCancelled = true;
                     } else {
                         authPermanentFailure = true;
-                        authFailure = QStringLiteral("Authentication failed: %1")
+                        authFailure = tr("Authentication failed: %1")
                                           .arg(fromSshString(ssh_get_error(session)));
                     }
                 }
@@ -395,8 +395,8 @@ void SftpTransferWorker::run()
         }
         if (authCancelled) {
             teardownTransport();
-            emit failed(QStringLiteral("Cancelled"));
-            finish(QStringLiteral("Cancelled"), false);
+            emit failed(tr("Cancelled"));
+            finish(tr("Cancelled"), false);
             return;
         }
         if (authPermanentFailure) {
@@ -411,13 +411,13 @@ void SftpTransferWorker::run()
 
     if (m_stop.load()) {
         teardownTransport();
-        emit failed(QStringLiteral("Cancelled"));
-        finish(QStringLiteral("Cancelled"), false);
+        emit failed(tr("Cancelled"));
+        finish(tr("Cancelled"), false);
         return;
     }
 
     // --- SFTP session -----------------------------------------------------
-    emit status(QStringLiteral("Opening SFTP session…"));
+    emit status(tr("Opening SFTP session…"));
     sftp_session sftp = nullptr;
     sftp_file file = nullptr;
     sftp_aio aio = nullptr; // tracks the most recent in-flight handle for cleanup
@@ -445,7 +445,7 @@ void SftpTransferWorker::run()
     sftp = sftp_new(session);
     if (sftp == nullptr) {
         const QString detail = sshErrorDetail(session);
-        const QString message = QStringLiteral("Failed to start SFTP subsystem: %1").arg(detail);
+        const QString message = tr("Failed to start SFTP subsystem: %1").arg(detail);
         qWarning(lcSession()).noquote() << "sftp_new failed:" << detail;
         teardownTransport();
         failNow(message);
@@ -454,7 +454,7 @@ void SftpTransferWorker::run()
 
     if (sftp_init(sftp) != SSH_OK) {
         const int err = sftp_get_error(sftp);
-        const QString message = QStringLiteral("Failed to initialize SFTP session: %1 (SFTP error %2 %3)")
+        const QString message = tr("Failed to initialize SFTP session: %1 (SFTP error %2 %3)")
                                     .arg(sshErrorDetail(session))
                                     .arg(err)
                                     .arg(sftpErrorName(err));
@@ -475,7 +475,7 @@ void SftpTransferWorker::run()
                                  << QStringLiteral("version=%1").arg(sftp->version)
                                  << QStringLiteral("max_read=%1").arg(maxRead)
                                  << QStringLiteral("max_write=%1").arg(maxWrite);
-    emit connected(QStringLiteral("SFTP session ready"));
+    emit connected(tr("SFTP session ready"));
 
     const QString localPath = m_options.localPath;
     const QString remotePath = m_options.remotePath;
@@ -512,8 +512,8 @@ void SftpTransferWorker::run()
                                             << QStringLiteral("local=%1").arg(localPath)
                                             << QStringLiteral("remote=%1").arg(remotePath)
                                             << QStringLiteral("bytes=%1").arg(done);
-            emit failed(QStringLiteral("Cancelled"));
-            finish(QStringLiteral("Cancelled"), false);
+            emit failed(tr("Cancelled"));
+            finish(tr("Cancelled"), false);
         } else {
             qWarning(lcSession()).noquote() << "sftp transfer failed"
                                             << (QStringLiteral("mode=%1").arg(modeText))
@@ -537,7 +537,7 @@ void SftpTransferWorker::run()
         total = localInfo.exists() ? static_cast<quint64>(qMax<qint64>(0, localInfo.size())) : 0;
         localFile.setFileName(localPath);
         if (!localFile.open(QIODevice::ReadOnly)) {
-            const QString message = QStringLiteral("Failed to open local file '%1': %2")
+            const QString message = tr("Failed to open local file '%1': %2")
                                         .arg(localPath, localFile.errorString());
             qWarning(lcSession()).noquote() << "sftp upload local open failed:" << message;
             conclude(false, false, QString(), message);
@@ -553,14 +553,14 @@ void SftpTransferWorker::run()
             remoteSize = (attrs->flags & SSH_FILEXFER_ATTR_SIZE) ? attrs->size : 0;
             sftp_attributes_free(attrs);
         } else if (!sessionHealthy(session)) {
-            const QString message = QStringLiteral("Connection lost: %1").arg(sshErrorDetail(session));
+            const QString message = tr("Connection lost: %1").arg(sshErrorDetail(session));
             qWarning(lcSession()).noquote() << "sftp upload stat failed on dead session:" << message;
             conclude(false, false, QString(), message);
             return;
         }
 
         if (resume && remoteExists && remoteSize == total) {
-            const QString detail = QStringLiteral("Remote file already complete (%1 bytes).").arg(total);
+            const QString detail = tr("Remote file already complete (%1 bytes).").arg(total);
             done = total;
             conclude(true, false, detail, QString());
             return;
@@ -570,7 +570,7 @@ void SftpTransferWorker::run()
             file = sftp_open(sftp, remoteUtf8.constData(), O_WRONLY | O_CREAT, 0644);
             if (file == nullptr) {
                 const int err = sftp_get_error(sftp);
-                const QString message = QStringLiteral("Failed to open remote file '%1': %2 (SFTP error %3 %4)")
+                const QString message = tr("Failed to open remote file '%1': %2 (SFTP error %3 %4)")
                                             .arg(remotePath, sshErrorDetail(session))
                                             .arg(err)
                                             .arg(sftpErrorName(err));
@@ -581,7 +581,7 @@ void SftpTransferWorker::run()
             }
             if (sftp_seek64(file, remoteSize) != SSH_OK) {
                 const int err = sftp_get_error(sftp);
-                const QString message = QStringLiteral("Failed to seek remote file '%1' to %2: %3 (SFTP error %4 %5)")
+                const QString message = tr("Failed to seek remote file '%1' to %2: %3 (SFTP error %4 %5)")
                                             .arg(remotePath)
                                             .arg(remoteSize)
                                             .arg(sshErrorDetail(session))
@@ -593,7 +593,7 @@ void SftpTransferWorker::run()
                 return;
             }
             if (!localFile.seek(static_cast<qint64>(remoteSize))) {
-                const QString message = QStringLiteral("Failed to seek local file '%1' to %2: %3")
+                const QString message = tr("Failed to seek local file '%1' to %2: %3")
                                             .arg(localPath)
                                             .arg(remoteSize)
                                             .arg(localFile.errorString());
@@ -609,7 +609,7 @@ void SftpTransferWorker::run()
             file = sftp_open(sftp, remoteUtf8.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (file == nullptr) {
                 const int err = sftp_get_error(sftp);
-                const QString message = QStringLiteral("Failed to open remote file '%1': %2 (SFTP error %3 %4)")
+                const QString message = tr("Failed to open remote file '%1': %2 (SFTP error %3 %4)")
                                             .arg(remotePath, sshErrorDetail(session))
                                             .arg(err)
                                             .arg(sftpErrorName(err));
@@ -625,13 +625,13 @@ void SftpTransferWorker::run()
         sftp_attributes attrs = sftp_stat(sftp, remoteUtf8.constData());
         if (attrs == nullptr) {
             if (!sessionHealthy(session)) {
-                const QString message = QStringLiteral("Connection lost: %1").arg(sshErrorDetail(session));
+                const QString message = tr("Connection lost: %1").arg(sshErrorDetail(session));
                 qWarning(lcSession()).noquote() << "sftp download stat failed on dead session:" << message;
                 conclude(false, false, QString(), message);
                 return;
             }
             const int err = sftp_get_error(sftp);
-            const QString message = QStringLiteral("Remote file not found or not accessible: %1 (%2, SFTP error %3 %4)")
+            const QString message = tr("Remote file not found or not accessible: %1 (%2, SFTP error %3 %4)")
                                         .arg(remotePath, sshErrorDetail(session))
                                         .arg(err)
                                         .arg(sftpErrorName(err));
@@ -647,7 +647,7 @@ void SftpTransferWorker::run()
         localFile.setFileName(localPath);
 
         if (resume && total > 0 && localInfo.exists() && localSize == total) {
-            const QString detail = QStringLiteral("Local file already complete (%1 bytes).").arg(total);
+            const QString detail = tr("Local file already complete (%1 bytes).").arg(total);
             done = total;
             conclude(true, false, detail, QString());
             return;
@@ -656,7 +656,7 @@ void SftpTransferWorker::run()
         const bool resumeLocal = resume && total > 0 && localInfo.exists() && localSize < total;
         if (resumeLocal) {
             if (!localFile.open(QIODevice::WriteOnly | QIODevice::Append)) {
-                const QString message = QStringLiteral("Failed to open local file '%1': %2")
+                const QString message = tr("Failed to open local file '%1': %2")
                                             .arg(localPath, localFile.errorString());
                 qWarning(lcSession()).noquote() << "sftp download local open failed:" << message;
                 conclude(false, false, QString(), message);
@@ -665,7 +665,7 @@ void SftpTransferWorker::run()
             startOffset = localSize;
         } else {
             if (!localFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                const QString message = QStringLiteral("Failed to open local file '%1': %2")
+                const QString message = tr("Failed to open local file '%1': %2")
                                             .arg(localPath, localFile.errorString());
                 qWarning(lcSession()).noquote() << "sftp download local open failed:" << message;
                 conclude(false, false, QString(), message);
@@ -677,7 +677,7 @@ void SftpTransferWorker::run()
         file = sftp_open(sftp, remoteUtf8.constData(), O_RDONLY, 0);
         if (file == nullptr) {
             const int err = sftp_get_error(sftp);
-            const QString message = QStringLiteral("Failed to open remote file '%1': %2 (SFTP error %3 %4)")
+            const QString message = tr("Failed to open remote file '%1': %2 (SFTP error %3 %4)")
                                         .arg(remotePath, sshErrorDetail(session))
                                         .arg(err)
                                         .arg(sftpErrorName(err));
@@ -689,7 +689,7 @@ void SftpTransferWorker::run()
         if (resumeLocal) {
             if (sftp_seek64(file, startOffset) != SSH_OK) {
                 const int err = sftp_get_error(sftp);
-                const QString message = QStringLiteral("Failed to seek remote file '%1' to %2: %3 (SFTP error %4 %5)")
+                const QString message = tr("Failed to seek remote file '%1' to %2: %3 (SFTP error %4 %5)")
                                             .arg(remotePath)
                                             .arg(startOffset)
                                             .arg(sshErrorDetail(session))
@@ -799,14 +799,14 @@ void SftpTransferWorker::run()
         }
 
         if (!sessionHealthy(session)) {
-            const QString message = QStringLiteral("Connection lost: %1").arg(sshErrorDetail(session));
+            const QString message = tr("Connection lost: %1").arg(sshErrorDetail(session));
             failConclude(message);
             return;
         }
 
         // Check whether the SFTP channel has been closed by the server.
         if (sftp != nullptr && sftp->channel != nullptr && !ssh_channel_is_open(sftp->channel)) {
-            const QString message = QStringLiteral("Remote host closed the SFTP channel.");
+            const QString message = tr("Remote host closed the SFTP channel.");
             failConclude(message);
             return;
         }
@@ -817,7 +817,7 @@ void SftpTransferWorker::run()
         if (file != nullptr && sftp != nullptr && sftp->channel != nullptr) {
             const int pollRc = ssh_channel_poll_timeout(sftp->channel, kPollTimeoutMs, 0);
             if (pollRc == SSH_ERROR) {
-                const QString message = QStringLiteral("SFTP channel read failed: %1")
+                const QString message = tr("SFTP channel read failed: %1")
                                             .arg(sshErrorDetail(session));
                 failConclude(message);
                 return;
@@ -826,12 +826,12 @@ void SftpTransferWorker::run()
                 if (upload ? (total > 0 && done >= total && inFlight.empty())
                            : (total > 0 && done >= total && inFlight.empty())) {
                     const QString detail = upload
-                                               ? QStringLiteral("Uploaded %1 bytes.").arg(done)
-                                               : QStringLiteral("Downloaded %1 bytes.").arg(done);
+                                               ? tr("Uploaded %1 bytes.").arg(done)
+                                               : tr("Downloaded %1 bytes.").arg(done);
                     successConclude(detail);
                     return;
                 }
-                const QString message = QStringLiteral("Remote host closed the SFTP channel.");
+                const QString message = tr("Remote host closed the SFTP channel.");
                 failConclude(message);
                 return;
             }
@@ -844,7 +844,7 @@ void SftpTransferWorker::run()
                         // still pending
                     } else if (rc < 0) {
                         const int err = sftp_get_error(sftp);
-                        const QString message = QStringLiteral("SFTP write failed: %1 (SFTP error %2 %3)")
+                        const QString message = tr("SFTP write failed: %1 (SFTP error %2 %3)")
                                                     .arg(sshErrorDetail(session))
                                                     .arg(err)
                                                     .arg(sftpErrorName(err));
@@ -862,7 +862,7 @@ void SftpTransferWorker::run()
                         // still pending
                     } else if (rc < 0) {
                         const int err = sftp_get_error(sftp);
-                        const QString message = QStringLiteral("SFTP read failed: %1 (SFTP error %2 %3)")
+                        const QString message = tr("SFTP read failed: %1 (SFTP error %2 %3)")
                                                     .arg(sshErrorDetail(session))
                                                     .arg(err)
                                                     .arg(sftpErrorName(err));
@@ -874,24 +874,24 @@ void SftpTransferWorker::run()
                             // End of file reached.
                             clearInFlight();
                             if (total > 0 && done < total) {
-                                const QString message = QStringLiteral("Remote file ended unexpectedly (%1 of %2 bytes).")
+                                const QString message = tr("Remote file ended unexpectedly (%1 of %2 bytes).")
                                                             .arg(done)
                                                             .arg(total);
                                 failConclude(message);
                                 return;
                             }
-                            const QString detail = QStringLiteral("Downloaded %1 bytes.").arg(done);
+                            const QString detail = tr("Downloaded %1 bytes.").arg(done);
                             successConclude(detail);
                             return;
                         }
                         // rc == 0 without eof (empty DATA) is treated as an error.
-                        const QString message = QStringLiteral("SFTP read returned no data without EOF.");
+                        const QString message = tr("SFTP read returned no data without EOF.");
                         failConclude(message);
                         return;
                     } else {
                         const qint64 written = localFile.write(front.buffer.constData(), rc);
                         if (written != static_cast<qint64>(rc)) {
-                            const QString message = QStringLiteral("Failed to write local file '%1': %2")
+                            const QString message = tr("Failed to write local file '%1': %2")
                                                         .arg(localPath, localFile.errorString());
                             failConclude(message);
                             return;
@@ -902,14 +902,14 @@ void SftpTransferWorker::run()
                         progressed = true;
                         if (shortRead) {
                             if (total > 0 && done < total) {
-                                const QString message = QStringLiteral("Remote file ended unexpectedly (%1 of %2 bytes).")
+                                const QString message = tr("Remote file ended unexpectedly (%1 of %2 bytes).")
                                                             .arg(done)
                                                             .arg(total);
                                 failConclude(message);
                                 return;
                             }
                             clearInFlight();
-                            const QString detail = QStringLiteral("Downloaded %1 bytes.").arg(done);
+                            const QString detail = tr("Downloaded %1 bytes.").arg(done);
                             successConclude(detail);
                             return;
                         }
@@ -922,17 +922,17 @@ void SftpTransferWorker::run()
 
         // Completion checks.
         if (upload && total > 0 && done >= total && inFlight.empty()) {
-            const QString detail = QStringLiteral("Uploaded %1 bytes.").arg(done);
+            const QString detail = tr("Uploaded %1 bytes.").arg(done);
             successConclude(detail);
             return;
         }
         if (!upload && total > 0 && done >= total && inFlight.empty()) {
-            const QString detail = QStringLiteral("Downloaded %1 bytes.").arg(done);
+            const QString detail = tr("Downloaded %1 bytes.").arg(done);
             successConclude(detail);
             return;
         }
         if (upload && total == 0 && file != nullptr && inFlight.empty() && scheduleOffset >= total) {
-            const QString detail = QStringLiteral("Uploaded %1 bytes.").arg(done);
+            const QString detail = tr("Uploaded %1 bytes.").arg(done);
             successConclude(detail);
             return;
         }
@@ -975,10 +975,10 @@ void SftpTransferWorker::run()
                 const QByteArray data = localFile.read(chunk);
                 if (data.size() != chunk) {
                     if (data.size() < 0)
-                        failConclude(QStringLiteral("Failed to read local file '%1': %2")
+                        failConclude(tr("Failed to read local file '%1': %2")
                                          .arg(localPath, localFile.errorString()));
                     else
-                        failConclude(QStringLiteral("Local file ended unexpectedly (%1 of %2 bytes read).")
+                        failConclude(tr("Local file ended unexpectedly (%1 of %2 bytes read).")
                                          .arg(data.size())
                                          .arg(chunk));
                     return;
@@ -987,14 +987,14 @@ void SftpTransferWorker::run()
                                                            static_cast<size_t>(chunk), &aioHandle);
                 if (begun < 0 || aioHandle == nullptr) {
                     const int err = sftp_get_error(sftp);
-                    failConclude(QStringLiteral("SFTP write request failed: %1 (SFTP error %2 %3)")
+                    failConclude(tr("SFTP write request failed: %1 (SFTP error %2 %3)")
                                      .arg(sshErrorDetail(session))
                                      .arg(err)
                                      .arg(sftpErrorName(err)));
                     return;
                 }
                 if (static_cast<qint64>(begun) != chunk) {
-                    failConclude(QStringLiteral("SFTP server capped write length unexpectedly."));
+                    failConclude(tr("SFTP server capped write length unexpectedly."));
                     return;
                 }
                 next.aio = aioHandle;
@@ -1005,7 +1005,7 @@ void SftpTransferWorker::run()
             } else {
                 if (sftp_seek64(file, scheduleOffset) != SSH_OK) {
                     const int err = sftp_get_error(sftp);
-                    failConclude(QStringLiteral("Failed to seek remote file '%1' to %2: %3 (SFTP error %4 %5)")
+                    failConclude(tr("Failed to seek remote file '%1' to %2: %3 (SFTP error %4 %5)")
                                      .arg(remotePath)
                                      .arg(scheduleOffset)
                                      .arg(sshErrorDetail(session))
@@ -1016,7 +1016,7 @@ void SftpTransferWorker::run()
                 const ssize_t begun = sftp_aio_begin_read(file, static_cast<size_t>(chunk), &aioHandle);
                 if (begun < 0 || aioHandle == nullptr) {
                     const int err = sftp_get_error(sftp);
-                    failConclude(QStringLiteral("SFTP read request failed: %1 (SFTP error %2 %3)")
+                    failConclude(tr("SFTP read request failed: %1 (SFTP error %2 %3)")
                                      .arg(sshErrorDetail(session))
                                      .arg(err)
                                      .arg(sftpErrorName(err)));
@@ -1045,8 +1045,8 @@ void SftpTransferWorker::run()
             const bool remainingWork = upload ? (scheduleOffset < total) : (total == 0 || scheduleOffset < total);
             if (!remainingWork) {
                 const QString detail = upload
-                                           ? QStringLiteral("Uploaded %1 bytes.").arg(done)
-                                           : QStringLiteral("Downloaded %1 bytes.").arg(done);
+                                           ? tr("Uploaded %1 bytes.").arg(done)
+                                           : tr("Downloaded %1 bytes.").arg(done);
                 successConclude(detail);
                 return;
             }
@@ -1060,14 +1060,14 @@ void SftpTransferWorker::run()
                 if (static_cast<qint64>(window) >= kReadRequestHeadroomBytes)
                     continue;
             }
-            const QString message = QStringLiteral("SFTP transfer stalled (no progress and no channel window).");
+            const QString message = tr("SFTP transfer stalled (no progress and no channel window).");
             failConclude(message);
             return;
         }
     }
 
     // Should not be reached; conclude defensively.
-    failConclude(QStringLiteral("SFTP transfer ended unexpectedly."));
+    failConclude(tr("SFTP transfer ended unexpectedly."));
 }
 
 // ---------------------------------------------------------------------------
@@ -1121,7 +1121,7 @@ bool SftpTransfer::resolveKnownHosts(QString *path, QString *error)
     const QFileInfo info(file);
     if (!QDir().mkpath(info.absolutePath())) {
         if (error)
-            *error = QStringLiteral("Cannot create directory '%1' for known_hosts.").arg(info.absolutePath());
+            *error = tr("Cannot create directory '%1' for known_hosts.").arg(info.absolutePath());
         return false;
     }
     if (path)
@@ -1160,23 +1160,23 @@ void SftpTransfer::start()
     };
 
     if (m_options.host.trimmed().isEmpty()) {
-        failImmediate(QStringLiteral("No host configured."));
+        failImmediate(tr("No host configured."));
         return;
     }
     if (m_options.localPath.trimmed().isEmpty()) {
-        failImmediate(QStringLiteral("No local file path configured."));
+        failImmediate(tr("No local file path configured."));
         return;
     }
     if (m_options.remotePath.trimmed().isEmpty()) {
-        failImmediate(QStringLiteral("No remote path configured."));
+        failImmediate(tr("No remote path configured."));
         return;
     }
     if (m_options.port == 0) {
-        failImmediate(QStringLiteral("Invalid port: 0 (expected 1-65535)."));
+        failImmediate(tr("Invalid port: 0 (expected 1-65535)."));
         return;
     }
     if (m_options.connectTimeoutSeconds < 0) {
-        failImmediate(QStringLiteral("Invalid connect timeout: %1 seconds (expected 0 or greater).")
+        failImmediate(tr("Invalid connect timeout: %1 seconds (expected 0 or greater).")
                           .arg(m_options.connectTimeoutSeconds));
         return;
     }
@@ -1214,7 +1214,7 @@ void SftpTransfer::start()
     m_transferred = 0;
     m_pendingHostKeyId = 0;
 
-    setState(Connecting, QStringLiteral("Connecting to %1:%2…").arg(m_workerOptions.host).arg(m_workerOptions.port));
+    setState(Connecting, tr("Connecting to %1:%2…").arg(m_workerOptions.host).arg(m_workerOptions.port));
 
     m_thread = new QThread();
     m_thread->setObjectName(QStringLiteral("SftpTransferThread"));
@@ -1253,12 +1253,12 @@ void SftpTransfer::cancel()
         m_worker->cancel();
         m_worker->requestStop();
     }
-    emit statusMessage(QStringLiteral("Cancelling…"));
+    emit statusMessage(tr("Cancelling…"));
 
     if (!m_thread) {
         if (!m_finalStateSet) {
             m_finalStateSet = true;
-            m_finalDetail = QStringLiteral("Cancelled");
+            m_finalDetail = tr("Cancelled");
             m_finalSuccess = false;
             setState(Cancelled, m_finalDetail);
         }
@@ -1334,17 +1334,17 @@ void SftpTransfer::onWorkerFinished(const QString &detail, bool success, quint64
     m_transferred = transferred;
 
     if (m_cancelRequested || m_stopRequested) {
-        m_finalDetail = QStringLiteral("Cancelled");
+        m_finalDetail = tr("Cancelled");
         m_finalSuccess = false;
         setState(Cancelled, m_finalDetail);
     } else if (success) {
-        m_finalDetail = detail.isEmpty() ? QStringLiteral("Transfer complete") : detail;
+        m_finalDetail = detail.isEmpty() ? tr("Transfer complete") : detail;
         m_finalSuccess = true;
         setState(Finished, m_finalDetail);
     } else {
         QString message = m_failure.isEmpty() ? detail : m_failure;
         if (message.isEmpty())
-            message = QStringLiteral("Transfer failed");
+            message = tr("Transfer failed");
         m_finalDetail = message;
         m_finalSuccess = false;
         setState(Failed, m_finalDetail);

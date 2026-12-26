@@ -1050,18 +1050,18 @@ void TerminalView::wheelEvent(QWheelEvent *event)
 void TerminalView::contextMenuEvent(QContextMenuEvent *event)
 {
     QMenu menu(this);
-    QAction *copy = menu.addAction(QStringLiteral("Copy"));
+    QAction *copy = menu.addAction(tr("Copy"));
     copy->setEnabled(m_hasSelection);
     copy->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+C")));
-    QAction *paste = menu.addAction(QStringLiteral("Paste"));
+    QAction *paste = menu.addAction(tr("Paste"));
     paste->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+V")));
-    QAction *selectAllAction = menu.addAction(QStringLiteral("Select All"));
-    QAction *findAction = menu.addAction(QStringLiteral("Find…"));
+    QAction *selectAllAction = menu.addAction(tr("Select All"));
+    QAction *findAction = menu.addAction(tr("Find…"));
     findAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
     menu.addSeparator();
-    QAction *clearHistory = menu.addAction(QStringLiteral("Clear Scrollback"));
+    QAction *clearHistory = menu.addAction(tr("Clear Scrollback"));
     clearHistory->setEnabled(m_emulator->historySize() > 0);
-    QAction *reset = menu.addAction(QStringLiteral("Reset Terminal"));
+    QAction *reset = menu.addAction(tr("Reset Terminal"));
 
     QAction *chosen = menu.exec(event->globalPos());
     if (chosen == copy)

@@ -36,11 +36,13 @@
 #include <oniguruma.h>
 
 #include "CircularBuffer.h"
+#include "ConnectionDialog.h"
 #include "ConnectionProfile.h"
 #include "ConnectionStore.h"
 #include "ConPty.h"
 #include "Cryptographic.h"
 #include "LocalSession.h"
+#include "Localization.h"
 #include "Logging.h"
 #include "MemoryPointer.h"
 #include "PerformanceMonitor.h"
@@ -109,6 +111,7 @@ int SelfTest::runAll(QTextStream *out) {
 		{ QStringLiteral("PerformanceMonitor (counters/heartbeat)"), checkPerformanceMonitor() },
 		{ QStringLiteral("Session option validation"), checkSessionOptions() },
 		{ QStringLiteral("Theme (dark/light palette)"), checkTheme() },
+		{ QStringLiteral("Localization (Simplified Chinese default)"), checkLocalization() },
 	};
 
 	int failures = 0;
@@ -1647,8 +1650,14 @@ QString SelfTest::checkPerformanceMonitor() {
 QString SelfTest::checkSessionOptions() {
 	// Invalid SSH options must fail synchronously before any worker/thread is
 	// created, so no network traffic can leak out of a misconfigured session.
-	auto checkSshFailure = [](const SshSession::Options &options, const QString &expectedDetail,
-							  const QString &label) -> QString {
+	// Validation paths must work in either UI language, so accept either the
+	// Simplified Chinese text (default) or the English source text.
+	auto containsEither = [](const QString &text, const QString &zh, const QString &en) {
+		return text.contains(zh) || text.contains(en);
+	};
+
+	auto checkSshFailure = [&containsEither](const SshSession::Options &options, const QString &expectedZh,
+											 const QString &expectedEn, const QString &label) -> QString {
 		SshSession session(options);
 		bool finished = false;
 		QObject::connect(&session, &TerminalSession::finished, [&finished]() { finished = true; });
@@ -1656,9 +1665,9 @@ QString SelfTest::checkSessionOptions() {
 		if (session.state() != TerminalSession::Failed) {
 			return QStringLiteral("%1: expected Failed state, got %2").arg(label).arg(int(session.state()));
 		}
-		if (!session.stateDetail().contains(expectedDetail)) {
-			return QStringLiteral("%1: stateDetail '%2' does not contain '%3'")
-				.arg(label, session.stateDetail(), expectedDetail);
+		if (!containsEither(session.stateDetail(), expectedZh, expectedEn)) {
+			return QStringLiteral("%1: stateDetail '%2' contains neither '%3' nor '%4'")
+				.arg(label, session.stateDetail(), expectedZh, expectedEn);
 		}
 		if (!finished) {
 			return QStringLiteral("%1: finished() was not emitted").arg(label);
@@ -1669,8 +1678,8 @@ QString SelfTest::checkSessionOptions() {
 		return QString();
 	};
 
-	auto checkSftpFailure = [](const SftpTransfer::Options &options, const QString &expectedDetail,
-							   const QString &label) -> QString {
+	auto checkSftpFailure = [&containsEither](const SftpTransfer::Options &options, const QString &expectedZh,
+											  const QString &expectedEn, const QString &label) -> QString {
 		SftpTransfer transfer(options);
 		bool finished = false;
 		QObject::connect(&transfer, &SftpTransfer::finished,
@@ -1679,9 +1688,9 @@ QString SelfTest::checkSessionOptions() {
 		if (transfer.state() != SftpTransfer::Failed) {
 			return QStringLiteral("%1: expected Failed state, got %2").arg(label).arg(int(transfer.state()));
 		}
-		if (!transfer.stateDetail().contains(expectedDetail)) {
-			return QStringLiteral("%1: stateDetail '%2' does not contain '%3'")
-				.arg(label, transfer.stateDetail(), expectedDetail);
+		if (!containsEither(transfer.stateDetail(), expectedZh, expectedEn)) {
+			return QStringLiteral("%1: stateDetail '%2' contains neither '%3' nor '%4'")
+				.arg(label, transfer.stateDetail(), expectedZh, expectedEn);
 		}
 		if (!finished) {
 			return QStringLiteral("%1: finished() was not emitted").arg(label);
@@ -1699,21 +1708,24 @@ QString SelfTest::checkSessionOptions() {
 	ssh.host = QStringLiteral("example.invalid");
 	ssh.port = 0;
 	ssh.user = QStringLiteral("probe");
-	QString error = checkSshFailure(ssh, QStringLiteral("Invalid port: 0"), QStringLiteral("ssh port=0"));
+	QString error = checkSshFailure(ssh, QStringLiteral("端口无效: 0"),
+									QStringLiteral("Invalid port: 0"), QStringLiteral("ssh port=0"));
 	if (!error.isEmpty()) {
 		return error;
 	}
 
 	ssh.port = 22;
 	ssh.connectTimeoutSeconds = -1;
-	error = checkSshFailure(ssh, QStringLiteral("Invalid connect timeout: -1"), QStringLiteral("ssh timeout=-1"));
+	error = checkSshFailure(ssh, QStringLiteral("连接超时无效: -1 秒"),
+							QStringLiteral("Invalid connect timeout: -1"), QStringLiteral("ssh timeout=-1"));
 	if (!error.isEmpty()) {
 		return error;
 	}
 
 	ssh.connectTimeoutSeconds = 10;
 	ssh.host.clear();
-	error = checkSshFailure(ssh, QStringLiteral("No host configured."), QStringLiteral("ssh host empty"));
+	error = checkSshFailure(ssh, QStringLiteral("未配置主机。"), QStringLiteral("No host configured."),
+							QStringLiteral("ssh host empty"));
 	if (!error.isEmpty()) {
 		return error;
 	}
@@ -1724,21 +1736,24 @@ QString SelfTest::checkSessionOptions() {
 	sftp.user = QStringLiteral("probe");
 	sftp.localPath = QStringLiteral("local.txt");
 	sftp.remotePath = QStringLiteral("/remote.txt");
-	error = checkSftpFailure(sftp, QStringLiteral("Invalid port: 0"), QStringLiteral("sftp port=0"));
+	error = checkSftpFailure(sftp, QStringLiteral("端口无效: 0"),
+							 QStringLiteral("Invalid port: 0"), QStringLiteral("sftp port=0"));
 	if (!error.isEmpty()) {
 		return error;
 	}
 
 	sftp.port = 22;
 	sftp.connectTimeoutSeconds = -5;
-	error = checkSftpFailure(sftp, QStringLiteral("Invalid connect timeout: -5"), QStringLiteral("sftp timeout=-5"));
+	error = checkSftpFailure(sftp, QStringLiteral("连接超时无效: -5 秒"),
+							 QStringLiteral("Invalid connect timeout: -5"), QStringLiteral("sftp timeout=-5"));
 	if (!error.isEmpty()) {
 		return error;
 	}
 
 	sftp.connectTimeoutSeconds = 10;
 	sftp.localPath.clear();
-	error = checkSftpFailure(sftp, QStringLiteral("No local file path configured."),
+	error = checkSftpFailure(sftp, QStringLiteral("未配置本地文件路径。"),
+							 QStringLiteral("No local file path configured."),
 							 QStringLiteral("sftp localPath empty"));
 	if (!error.isEmpty()) {
 		return error;
@@ -1746,7 +1761,7 @@ QString SelfTest::checkSessionOptions() {
 
 	sftp.localPath = QStringLiteral("local.txt");
 	sftp.remotePath.clear();
-	error = checkSftpFailure(sftp, QStringLiteral("No remote path configured."),
+	error = checkSftpFailure(sftp, QStringLiteral("未配置远程路径。"), QStringLiteral("No remote path configured."),
 							 QStringLiteral("sftp remotePath empty"));
 	return error;
 }
@@ -1805,6 +1820,94 @@ QString SelfTest::checkTheme() {
 	}
 	// Restore the theme that was active before the test ran.
 	ThemeSupport::apply(app, original);
+	return QString();
+}
+
+QString SelfTest::checkLocalization() {
+	// Simplified Chinese must be the default UI language.
+	if (LocalizationSupport::defaultLanguage() != Language::Zh)
+		return QStringLiteral("defaultLanguage() is not Zh");
+	if (LocalizationSupport::name(Language::Zh) != QLatin1String("zh"))
+		return QStringLiteral("name(Zh) is not 'zh'");
+	if (LocalizationSupport::name(Language::En) != QLatin1String("en"))
+		return QStringLiteral("name(En) is not 'en'");
+
+	Language parsed = Language::En;
+	for (const QString &text : { QStringLiteral("zh"), QStringLiteral("ZH_cn"), QStringLiteral("zh-hans"),
+								 QStringLiteral("chinese"), QStringLiteral("简体中文") }) {
+		parsed = Language::En;
+		if (!LocalizationSupport::parse(text, &parsed) || parsed != Language::Zh)
+			return QStringLiteral("parse('%1') did not select Zh").arg(text);
+	}
+	for (const QString &text : { QStringLiteral("en"), QStringLiteral("english"), QStringLiteral("en_US") }) {
+		parsed = Language::Zh;
+		if (!LocalizationSupport::parse(text, &parsed) || parsed != Language::En)
+			return QStringLiteral("parse('%1') did not select En").arg(text);
+	}
+	if (LocalizationSupport::parse(QStringLiteral("klingon"), &parsed))
+		return QStringLiteral("parse accepted an unknown language");
+
+	QApplication *app = qobject_cast<QApplication *>(QCoreApplication::instance());
+	if (!app)
+		return QStringLiteral("no QApplication instance");
+	const Language original = LocalizationSupport::current(app);
+
+	// Simplified Chinese: menus, dialogs, Qt standard buttons and terminal UI
+	// must translate through the embedded translator.
+	LocalizationSupport::apply(app, Language::Zh);
+	if (LocalizationSupport::current(app) != Language::Zh)
+		return QStringLiteral("current() does not report the applied language 'zh'");
+	const struct {
+		const char *context;
+		const char *source;
+		const QString expected;
+	} zhCases[] = {
+		{ "MainWindow", "Connect", QStringLiteral("连接") },
+		{ "MainWindow", "Dark Theme", QStringLiteral("深色主题") },
+		{ "MainWindow", "&View", QStringLiteral("视图") },
+		{ "MainWindow", "Find…", QStringLiteral("查找…") },
+		{ "MainWindow", "New Connection…", QStringLiteral("新建连接…") },
+		{ "MainWindow", "Edit…", QStringLiteral("编辑…") },
+		{ "SftpTransfer", "Cancelling…", QStringLiteral("正在取消…") },
+		{ "ConnectionDialog", "Select Private Key", QStringLiteral("选择私钥") },
+		{ "QPlatformTheme", "Cancel", QStringLiteral("取消") },
+		{ "TerminalTab", "No results", QStringLiteral("无结果") },
+		{ "SftpTransfer", "No local file path configured.", QStringLiteral("未配置本地文件路径。") },
+		{ "SshSession", "Invalid port: 0 (expected 1-65535).", QStringLiteral("端口无效: 0 (应为 1-65535)。") },
+	};
+	for (const auto &c : zhCases) {
+		const QString actual = QCoreApplication::translate(c.context, c.source);
+		if (actual != c.expected)
+			return QStringLiteral("zh translate(%1, '%2') = '%3', expected '%4'")
+				.arg(QString::fromLatin1(c.context), QString::fromLatin1(c.source), actual, c.expected);
+	}
+	const QString status = QCoreApplication::translate("MainWindow", "Ln %1, Col %2").arg(3).arg(7);
+	if (!status.contains(QStringLiteral("行")) || !status.contains(QStringLiteral("列")))
+		return QStringLiteral("zh status 'Ln/Col' not translated: '%1'").arg(status);
+
+	ConnectionDialog dialog;
+	if (dialog.windowTitle() != QStringLiteral("连接"))
+		return QStringLiteral("ConnectionDialog title is '%1', expected '连接'").arg(dialog.windowTitle());
+	ConnectionProfile newProfile;
+	newProfile.id.clear();
+	dialog.setProfile(newProfile, true);
+	if (dialog.windowTitle() != QStringLiteral("新建连接"))
+		return QStringLiteral("new ConnectionDialog title is '%1', expected '新建连接'").arg(dialog.windowTitle());
+
+	// English still selectable: translation falls back to the source text.
+	LocalizationSupport::apply(app, Language::En);
+	if (LocalizationSupport::current(app) != Language::En)
+		return QStringLiteral("current() does not report the applied language 'en'");
+	if (QCoreApplication::translate("MainWindow", "Connect") != QLatin1String("Connect"))
+		return QStringLiteral("en translate('Connect') is not the source text");
+	if (QCoreApplication::translate("QPlatformTheme", "Cancel") != QLatin1String("Cancel"))
+		return QStringLiteral("en translate('Cancel') is not the source text");
+	ConnectionDialog englishDialog;
+	if (englishDialog.windowTitle() != QStringLiteral("Connection"))
+		return QStringLiteral("en ConnectionDialog title should stay 'Connection', got '%1'").arg(englishDialog.windowTitle());
+
+	// Restore the language that was active before the test ran.
+	LocalizationSupport::apply(app, original);
 	return QString();
 }
 

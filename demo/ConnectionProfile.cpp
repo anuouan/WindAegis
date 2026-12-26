@@ -1,5 +1,6 @@
 #include "ConnectionProfile.h"
 
+#include <QCoreApplication>
 #include <QJsonValue>
 
 QString ConnectionProfile::protocolToString(ConnectionProtocol protocol)
@@ -35,15 +36,15 @@ QString ConnectionProfile::protocolDisplayName(ConnectionProtocol protocol)
 {
     switch (protocol) {
     case ConnectionProtocol::Local:
-        return QStringLiteral("Local Shell");
+        return QCoreApplication::translate("ConnectionProfile", "Local Shell");
     case ConnectionProtocol::Ssh:
         return QStringLiteral("SSH");
     case ConnectionProtocol::Telnet:
         return QStringLiteral("Telnet");
     case ConnectionProtocol::RawTcp:
-        return QStringLiteral("Raw TCP");
+        return QCoreApplication::translate("ConnectionProfile", "Raw TCP");
     }
-    return QStringLiteral("Local Shell");
+    return QCoreApplication::translate("ConnectionProfile", "Local Shell");
 }
 
 QString ConnectionProfile::authToString(SshAuth auth)
@@ -71,11 +72,11 @@ QString ConnectionProfile::authDisplayName(SshAuth auth)
 {
     switch (auth) {
     case SshAuth::Password:
-        return QStringLiteral("Password");
+        return QCoreApplication::translate("ConnectionProfile", "Password");
     case SshAuth::PrivateKey:
-        return QStringLiteral("Private key");
+        return QCoreApplication::translate("ConnectionProfile", "Private key");
     }
-    return QStringLiteral("Password");
+    return QCoreApplication::translate("ConnectionProfile", "Password");
 }
 
 quint16 ConnectionProfile::defaultPort(ConnectionProtocol protocol)
@@ -104,7 +105,7 @@ QString ConnectionProfile::endpointText() const
     QString text;
     if (!username.isEmpty())
         text = username + QLatin1Char('@');
-    text += host.isEmpty() ? QStringLiteral("(no host)") : host;
+    text += host.isEmpty() ? QCoreApplication::translate("ConnectionProfile", "(no host)") : host;
     if (port != 0)
         text += QLatin1Char(':') + QString::number(port);
     return text;
@@ -159,7 +160,7 @@ ConnectionProfile ConnectionProfile::fromJson(const QJsonObject &object)
         profile.localCommand = QStringLiteral("cmd.exe");
     if (profile.name.trimmed().isEmpty()) {
         if (profile.protocol == ConnectionProtocol::Local)
-            profile.name = QStringLiteral("Local Shell");
+            profile.name = QCoreApplication::translate("ConnectionProfile", "Local Shell");
         else
             profile.name = profile.endpointText();
     }

@@ -32,12 +32,12 @@ QString LocalSession::displayName() const
 {
     const QFileInfo info(m_options.command);
     const QString base = info.fileName().isEmpty() ? m_options.command : info.fileName();
-    return QStringLiteral("Local — %1").arg(base);
+    return tr("Local — %1").arg(base);
 }
 
 QString LocalSession::endpoint() const
 {
-    return QStringLiteral("Local (%1)").arg(m_options.command);
+    return tr("Local (%1)").arg(m_options.command);
 }
 
 void LocalSession::start()
@@ -46,18 +46,18 @@ void LocalSession::start()
         return;
 
     if (m_options.command.trimmed().isEmpty()) {
-        setState(Failed, QStringLiteral("No local command configured."));
+        setState(Failed, tr("No local command configured."));
         emitFinished();
         return;
     }
 
     if (!ConPty::isAvailable()) {
-        setState(Failed, QStringLiteral("ConPTY is not available (Windows 10 1809 or later is required)."));
+        setState(Failed, tr("ConPTY is not available (Windows 10 1809 or later is required)."));
         emitFinished();
         return;
     }
 
-    setState(Connecting, QStringLiteral("Starting %1…").arg(m_options.command));
+    setState(Connecting, tr("Starting %1…").arg(m_options.command));
 
     m_pty = new ConPty();
     connect(m_pty, &Pty::readyRead, this, [this]() {
@@ -74,20 +74,20 @@ void LocalSession::start()
                               QStringList(), static_cast<qint16>(rows), static_cast<qint16>(columns))) {
         QString error = m_pty->errorString();
         if (error.trimmed().isEmpty())
-            error = QStringLiteral("Failed to start %1.").arg(m_options.command);
+            error = tr("Failed to start %1.").arg(m_options.command);
         cleanupPty();
         setState(Failed, error.trimmed());
         emitFinished();
         return;
     }
 
-    setState(Connected, QStringLiteral("Running %1 (ConPTY %2x%3)").arg(m_options.command).arg(rows).arg(columns));
+    setState(Connected, tr("Running %1 (ConPTY %2x%3)").arg(m_options.command).arg(rows).arg(columns));
 }
 
 void LocalSession::stop()
 {
     if (state() == Idle) {
-        setState(Closed, QStringLiteral("Disconnected"));
+        setState(Closed, tr("Disconnected"));
         emitFinished();
         return;
     }
@@ -99,7 +99,7 @@ void LocalSession::stop()
     m_drainTimer.stop();
     drain();
     cleanupPty();
-    setState(Closed, QStringLiteral("Disconnected"));
+    setState(Closed, tr("Disconnected"));
     emitFinished();
 }
 
@@ -133,7 +133,7 @@ void LocalSession::onPtyError()
         return;
 
     const QString detail = m_pty->errorString().trimmed();
-    m_exitDetail = detail.isEmpty() ? QStringLiteral("Process exited") : detail;
+    m_exitDetail = detail.isEmpty() ? tr("Process exited") : detail;
     m_closing = true;
 
     // The process has exited, but output still sitting in the pipe may not have
@@ -149,7 +149,7 @@ void LocalSession::finalizeClose()
     cleanupPty();
     m_closing = false;
 
-    setState(Closed, m_exitDetail.isEmpty() ? QStringLiteral("Process exited") : m_exitDetail);
+    setState(Closed, m_exitDetail.isEmpty() ? tr("Process exited") : m_exitDetail);
     emitFinished();
 }
 

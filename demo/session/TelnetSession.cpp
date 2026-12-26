@@ -57,7 +57,7 @@ TelnetSession::~TelnetSession()
 
 QString TelnetSession::displayName() const
 {
-    return m_options.telnetNegotiation ? QStringLiteral("Telnet") : QStringLiteral("Raw TCP");
+    return m_options.telnetNegotiation ? QStringLiteral("Telnet") : tr("Raw TCP");
 }
 
 QString TelnetSession::endpoint() const
@@ -71,12 +71,12 @@ void TelnetSession::start()
         return;
 
     if (m_options.host.trimmed().isEmpty()) {
-        setState(Failed, QStringLiteral("No host configured."));
+        setState(Failed, tr("No host configured."));
         emitFinished();
         return;
     }
 
-    setState(Connecting, QStringLiteral("Connecting to %1:%2…").arg(m_options.host).arg(m_options.port));
+    setState(Connecting, tr("Connecting to %1:%2…").arg(m_options.host).arg(m_options.port));
 
     m_stopping = false;
     m_parseState = Normal;
@@ -103,7 +103,7 @@ void TelnetSession::start()
 void TelnetSession::stop()
 {
     if (state() == Idle) {
-        setState(Closed, QStringLiteral("Disconnected"));
+        setState(Closed, tr("Disconnected"));
         emitFinished();
         return;
     }
@@ -111,7 +111,7 @@ void TelnetSession::stop()
         return;
 
     m_stopping = true;
-    finishSession(Closed, QStringLiteral("Disconnected"));
+    finishSession(Closed, tr("Disconnected"));
 }
 
 void TelnetSession::write(const QByteArray &data)
@@ -179,7 +179,7 @@ void TelnetSession::onConnected()
         return;
 
     m_connectTimer.stop();
-    setState(Connected, QStringLiteral("Connected to %1:%2").arg(m_options.host).arg(m_options.port));
+    setState(Connected, tr("Connected to %1:%2").arg(m_options.host).arg(m_options.port));
 
     if (!m_options.telnetNegotiation)
         return;
@@ -217,7 +217,7 @@ void TelnetSession::onDisconnected()
 {
     if (m_stopping || isFinished())
         return;
-    finishSession(Closed, QStringLiteral("Connection closed by remote host"));
+    finishSession(Closed, tr("Connection closed by remote host"));
 }
 
 void TelnetSession::onSocketError()
@@ -227,16 +227,16 @@ void TelnetSession::onSocketError()
 
     const QString error = m_socket->errorString();
     if (state() == Connecting)
-        finishSession(Failed, QStringLiteral("Connection failed: %1").arg(error));
+        finishSession(Failed, tr("Connection failed: %1").arg(error));
     else
-        finishSession(Closed, QStringLiteral("Connection error: %1").arg(error));
+        finishSession(Closed, tr("Connection error: %1").arg(error));
 }
 
 void TelnetSession::onConnectTimeout()
 {
     if (state() != Connecting || isFinished())
         return;
-    finishSession(Failed, QStringLiteral("Connection to %1:%2 timed out.").arg(m_options.host).arg(m_options.port));
+    finishSession(Failed, tr("Connection to %1:%2 timed out.").arg(m_options.host).arg(m_options.port));
 }
 
 void TelnetSession::processInput(const QByteArray &data)

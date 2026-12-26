@@ -80,7 +80,7 @@ bool ConnectionStore::load(QString *error)
 
     if (!file.open(QIODevice::ReadOnly)) {
         if (error)
-            *error = QStringLiteral("Cannot open %1: %2").arg(m_filePath, file.errorString());
+            *error = tr("Cannot open %1: %2").arg(m_filePath, file.errorString());
         seedDefaults();
         emit changed();
         return false;
@@ -90,7 +90,7 @@ bool ConnectionStore::load(QString *error)
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
         if (error)
-            *error = QStringLiteral("Invalid connection file %1: %2").arg(m_filePath, parseError.errorString());
+            *error = tr("Invalid connection file %1: %2").arg(m_filePath, parseError.errorString());
         seedDefaults();
         emit changed();
         return false;
@@ -133,7 +133,7 @@ bool ConnectionStore::save(QString *error) const
     QDir dir = info.absoluteDir();
     if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
         if (error)
-            *error = QStringLiteral("Cannot create directory %1").arg(dir.absolutePath());
+            *error = tr("Cannot create directory %1").arg(dir.absolutePath());
         return false;
     }
 
@@ -148,13 +148,13 @@ bool ConnectionStore::save(QString *error) const
     QSaveFile file(m_filePath);
     if (!file.open(QIODevice::WriteOnly)) {
         if (error)
-            *error = QStringLiteral("Cannot write %1: %2").arg(m_filePath, file.errorString());
+            *error = tr("Cannot write %1: %2").arg(m_filePath, file.errorString());
         return false;
     }
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     if (!file.commit()) {
         if (error)
-            *error = QStringLiteral("Cannot save %1: %2").arg(m_filePath, file.errorString());
+            *error = tr("Cannot save %1: %2").arg(m_filePath, file.errorString());
         return false;
     }
     return true;

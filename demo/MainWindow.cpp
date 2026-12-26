@@ -117,15 +117,15 @@ QString sidebarGroupLabel(ConnectionProtocol protocol, int count) {
 QString telnetStateName(TelnetOptionState state) {
 	switch (state) {
 	case TELOPT_STATE_INACTIVE:
-		return QStringLiteral("inactive");
+		return QCoreApplication::translate("MainWindow", "inactive");
 	case TELOPT_STATE_ACTIVE:
-		return QStringLiteral("active");
+		return QCoreApplication::translate("MainWindow", "active");
 	case TELOPT_STATE_INACTIVE_REQUESTED:
-		return QStringLiteral("inactive, requested");
+		return QCoreApplication::translate("MainWindow", "inactive, requested");
 	case TELOPT_STATE_ACTIVE_REQUESTED:
-		return QStringLiteral("active, requested");
+		return QCoreApplication::translate("MainWindow", "active, requested");
 	}
-	return QStringLiteral("unknown");
+	return QCoreApplication::translate("MainWindow", "unknown");
 }
 
 } // namespace
@@ -133,7 +133,7 @@ QString telnetStateName(TelnetOptionState state) {
 MainWindow::MainWindow(QWidget *parent, int perfHeartbeatMs)
 	: QMainWindow(parent) {
 	setObjectName(QStringLiteral("mainWindow"));
-	setWindowTitle(QStringLiteral("WindTerm Terminal (Qt %1, libssh %2)")
+	setWindowTitle(tr("WindTerm Terminal (Qt %1, libssh %2)")
 					   .arg(QString::fromLatin1(qVersion()), SshSession::libsshVersion()));
 	resize(1200, 780);
 
@@ -1635,7 +1635,7 @@ QWidget *MainWindow::createTelnetTab() {
 	m_telnetCommandName->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	commandRow->addWidget(m_telnetCommandCode);
 	commandRow->addWidget(m_telnetCommandName, 1);
-	form->addRow(QStringLiteral("Telnet command code:"), commandRow);
+	form->addRow(tr("Telnet command code:"), commandRow);
 
 	QHBoxLayout *optionRow = new QHBoxLayout;
 	m_telnetOptionCode = new QSpinBox(tab);
@@ -1645,10 +1645,10 @@ QWidget *MainWindow::createTelnetTab() {
 	m_telnetOptionName->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	optionRow->addWidget(m_telnetOptionCode);
 	optionRow->addWidget(m_telnetOptionName, 1);
-	form->addRow(QStringLiteral("Telnet option code:"), optionRow);
+	form->addRow(tr("Telnet option code:"), optionRow);
 
 	layout->addLayout(form);
-	layout->addWidget(new QLabel(QStringLiteral("Default TelnetProtocol option vector:"), tab));
+	layout->addWidget(new QLabel(tr("Default TelnetProtocol option vector:"), tab));
 
 	m_telnetOptionList = new QListWidget(tab);
 	layout->addWidget(m_telnetOptionList, 1);
@@ -1679,11 +1679,11 @@ void MainWindow::updateTelnetInfo() {
 	for (size_t i = 0; i < options.size(); ++i) {
 		const TelnetOption &entry = options[i];
 		if (entry.nTelnetOption < 0) {
-			m_telnetOptionList->addItem(QStringLiteral("[%1] (unused)").arg(static_cast<int>(i)));
+			m_telnetOptionList->addItem(tr("[%1] (unused)").arg(static_cast<int>(i)));
 			continue;
 		}
-		const QString side = (entry.eTelnetSide == TELNET_CLIENT) ? QStringLiteral("client")
-																  : QStringLiteral("server");
+		const QString side = (entry.eTelnetSide == TELNET_CLIENT) ? tr("client")
+																  : tr("server");
 		m_telnetOptionList->addItem(
 			QStringLiteral("[%1] %2 (%3) - %4 - %5")
 				.arg(static_cast<int>(i))
@@ -1703,12 +1703,12 @@ QWidget *MainWindow::createCryptoUtilitiesTab() {
 	QVBoxLayout *layout = new QVBoxLayout(tab);
 
 	// --- AES-256-CBC + PBKDF2 ---
-	QGroupBox *cryptoGroup = new QGroupBox(QStringLiteral("Cryptographic: PBKDF2 (HMAC-SHA3-512, 100000 rounds) + AES-256-CBC"), tab);
+	QGroupBox *cryptoGroup = new QGroupBox(tr("Cryptographic: PBKDF2 (HMAC-SHA3-512, 100000 rounds) + AES-256-CBC"), tab);
 	QVBoxLayout *cryptoLayout = new QVBoxLayout(cryptoGroup);
 	QHBoxLayout *cryptoRow = new QHBoxLayout;
 	m_cryptoPassword = new QLineEdit(QStringLiteral("windterm"), cryptoGroup);
-	QPushButton *cryptoButton = new QPushButton(QStringLiteral("Run encrypt/decrypt round-trip"), cryptoGroup);
-	cryptoRow->addWidget(new QLabel(QStringLiteral("Password:"), cryptoGroup));
+	QPushButton *cryptoButton = new QPushButton(tr("Run encrypt/decrypt round-trip"), cryptoGroup);
+	cryptoRow->addWidget(new QLabel(tr("Password:"), cryptoGroup));
 	cryptoRow->addWidget(m_cryptoPassword, 1);
 	cryptoRow->addWidget(cryptoButton);
 	cryptoLayout->addLayout(cryptoRow);
@@ -1718,11 +1718,11 @@ QWidget *MainWindow::createCryptoUtilitiesTab() {
 	layout->addWidget(cryptoGroup);
 
 	// --- Onigmo regex ---
-	QGroupBox *regexGroup = new QGroupBox(QStringLiteral("Onigmo regular expressions"), tab);
+	QGroupBox *regexGroup = new QGroupBox(tr("Onigmo regular expressions"), tab);
 	QVBoxLayout *regexLayout = new QVBoxLayout(regexGroup);
 	QHBoxLayout *regexRow = new QHBoxLayout;
-	QPushButton *regexButton = new QPushButton(QStringLiteral("Run regex demo"), regexGroup);
-	regexRow->addWidget(new QLabel(QStringLiteral("Pattern: ([A-Za-z_]+)-([0-9]+)  on  \"release-windterm-2026 build-42\""), regexGroup), 1);
+	QPushButton *regexButton = new QPushButton(tr("Run regex demo"), regexGroup);
+	regexRow->addWidget(new QLabel(tr("Pattern: ([A-Za-z_]+)-([0-9]+)  on  \"release-windterm-2026 build-42\""), regexGroup), 1);
 	regexRow->addWidget(regexButton);
 	regexLayout->addLayout(regexRow);
 	m_regexOutput = createMonospaceOutput(regexGroup);
@@ -1731,11 +1731,11 @@ QWidget *MainWindow::createCryptoUtilitiesTab() {
 	layout->addWidget(regexGroup);
 
 	// --- Utility components ---
-	QGroupBox *utilityGroup = new QGroupBox(QStringLiteral("Utility components: CircularBuffer, MemoryPointer, ScopeGuard, ThreadLocal"), tab);
+	QGroupBox *utilityGroup = new QGroupBox(tr("Utility components: CircularBuffer, MemoryPointer, ScopeGuard, ThreadLocal"), tab);
 	QVBoxLayout *utilityLayout = new QVBoxLayout(utilityGroup);
 	QHBoxLayout *utilityRow = new QHBoxLayout;
-	QPushButton *utilityButton = new QPushButton(QStringLiteral("Run utility checks"), utilityGroup);
-	utilityRow->addWidget(new QLabel(QStringLiteral("Exercises the WindTerm utility templates."), utilityGroup), 1);
+	QPushButton *utilityButton = new QPushButton(tr("Run utility checks"), utilityGroup);
+	utilityRow->addWidget(new QLabel(tr("Exercises the WindTerm utility templates."), utilityGroup), 1);
 	utilityRow->addWidget(utilityButton);
 	utilityLayout->addLayout(utilityRow);
 	m_utilityOutput = createMonospaceOutput(utilityGroup);
@@ -1929,7 +1929,7 @@ QWidget *MainWindow::createWidgetsTab() {
 	QVBoxLayout *layout = new QVBoxLayout(tab);
 
 	// --- Splitter ---
-	layout->addWidget(new QLabel(QStringLiteral("Splitter (hideIndex / showIndex):"), tab));
+	layout->addWidget(new QLabel(tr("Splitter (hideIndex / showIndex):"), tab));
 	Splitter *splitter = new Splitter(tab);
 	splitter->setMinimumHeight(170);
 
@@ -1947,8 +1947,8 @@ QWidget *MainWindow::createWidgetsTab() {
 										 "splitter->showIndex(1);\n"));
 
 	QListWidget *properties = new QListWidget(splitter);
-	properties->addItems({ QStringLiteral("Qt::Horizontal"), QStringLiteral("3 panes"),
-						   QStringLiteral("Middle pane toggleable") });
+	properties->addItems({ QStringLiteral("Qt::Horizontal"), tr("3 panes"),
+						   tr("Middle pane toggleable") });
 
 	splitter->addWidget(files);
 	splitter->addWidget(preview);
@@ -1956,7 +1956,7 @@ QWidget *MainWindow::createWidgetsTab() {
 	splitter->setSizes({ 150, 420, 180 });
 	layout->addWidget(splitter, 1);
 
-	QPushButton *toggleButton = new QPushButton(QStringLiteral("Toggle middle pane"), tab);
+	QPushButton *toggleButton = new QPushButton(tr("Toggle middle pane"), tab);
 	connect(toggleButton, &QPushButton::clicked, this, [splitter]() {
 		const bool visible = splitter->isIndexVisible(1);
 		splitter->setIndexVisible(1, !visible);
@@ -1964,7 +1964,7 @@ QWidget *MainWindow::createWidgetsTab() {
 	layout->addWidget(toggleButton, 0, Qt::AlignLeft);
 
 	// --- ScrollBar (64-bit range) ---
-	layout->addWidget(new QLabel(QStringLiteral("ScrollBar with 64-bit range 0 .. 10,000,000,000:"), tab));
+	layout->addWidget(new QLabel(tr("ScrollBar with 64-bit range 0 .. 10,000,000,000:"), tab));
 	QHBoxLayout *scrollRow = new QHBoxLayout;
 	m_scrollBar = new ScrollBar(Qt::Horizontal, tab);
 	m_scrollBar->setRange(0, 10000000000LL);
@@ -1977,16 +1977,16 @@ QWidget *MainWindow::createWidgetsTab() {
 	scrollRow->addWidget(m_scrollValueLabel);
 	layout->addLayout(scrollRow);
 
-	m_scrollValueLabel->setText(QStringLiteral("value = %1 / %2")
+	m_scrollValueLabel->setText(tr("value = %1 / %2")
 									.arg(m_scrollBar->value()).arg(m_scrollBar->maximum()));
 	connect(m_scrollBar, &ScrollBar::valueChanged, this, [this](qint64 value, qint64) {
 		if (m_scrollValueLabel)
-			m_scrollValueLabel->setText(QStringLiteral("value = %1 / %2")
+			m_scrollValueLabel->setText(tr("value = %1 / %2")
 											.arg(value).arg(m_scrollBar->maximum()));
 	});
 
 	// --- PopupWidget ---
-	QPushButton *popupButton = new QPushButton(QStringLiteral("Show PopupWidget"), tab);
+	QPushButton *popupButton = new QPushButton(tr("Show PopupWidget"), tab);
 	popupButton->setCheckable(true);
 	connect(popupButton, &QPushButton::clicked, this, &MainWindow::showWidgetsPopup);
 	layout->addWidget(popupButton, 0, Qt::AlignLeft);
@@ -2016,8 +2016,8 @@ void MainWindow::showWidgetsPopup() {
 
 	QWidget *content = new QWidget;
 	QVBoxLayout *contentLayout = new QVBoxLayout(content);
-	contentLayout->addWidget(new QLabel(QStringLiteral("This is a WindTerm PopupWidget."), content));
-	contentLayout->addWidget(new QLabel(QStringLiteral("It is anchored to its parent button and\nfades in with a QGraphicsOpacityEffect."), content));
+	contentLayout->addWidget(new QLabel(tr("This is a WindTerm PopupWidget."), content));
+	contentLayout->addWidget(new QLabel(tr("It is anchored to its parent button and\nfades in with a QGraphicsOpacityEffect."), content));
 	popup->setCentralWidget(content);
 	popup->show(PopupWidget::RightArea, PopupWidget::BottomArea);
 }

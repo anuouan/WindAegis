@@ -36,11 +36,11 @@ QWidget *makeRow(const QString &labelText, QWidget *field, QWidget *browseButton
 ConnectionDialog::ConnectionDialog(QWidget *parent)
     : QDialog(parent)
 {
-    setWindowTitle(QStringLiteral("Connection"));
+    setWindowTitle(tr("Connection"));
     setModal(true);
 
     m_name = new QLineEdit;
-    m_name->setPlaceholderText(QStringLiteral("Name shown in the connection list"));
+    m_name->setPlaceholderText(tr("Name shown in the connection list"));
 
     m_protocol = new QComboBox;
     m_protocol->addItem(ConnectionProfile::protocolDisplayName(ConnectionProtocol::Local), int(ConnectionProtocol::Local));
@@ -49,12 +49,12 @@ ConnectionDialog::ConnectionDialog(QWidget *parent)
     m_protocol->addItem(ConnectionProfile::protocolDisplayName(ConnectionProtocol::RawTcp), int(ConnectionProtocol::RawTcp));
 
     m_host = new QLineEdit;
-    m_host->setPlaceholderText(QStringLiteral("hostname or IP address"));
+    m_host->setPlaceholderText(tr("hostname or IP address"));
     m_port = new QSpinBox;
     m_port->setRange(1, 65535);
     m_port->setValue(22);
     m_user = new QLineEdit;
-    m_user->setPlaceholderText(QStringLiteral("login name"));
+    m_user->setPlaceholderText(tr("login name"));
 
     m_auth = new QComboBox;
     m_auth->addItem(ConnectionProfile::authDisplayName(SshAuth::Password), int(SshAuth::Password));
@@ -62,16 +62,16 @@ ConnectionDialog::ConnectionDialog(QWidget *parent)
 
     m_password = new QLineEdit;
     m_password->setEchoMode(QLineEdit::Password);
-    m_password->setPlaceholderText(QStringLiteral("asked when connecting (never saved)"));
+    m_password->setPlaceholderText(tr("asked when connecting (never saved)"));
 
     m_keyPath = new QLineEdit;
-    m_keyPath->setPlaceholderText(QStringLiteral("OpenSSH or PEM private key file"));
-    QPushButton *keyBrowse = new QPushButton(QStringLiteral("Browse…"));
+    m_keyPath->setPlaceholderText(tr("OpenSSH or PEM private key file"));
+    QPushButton *keyBrowse = new QPushButton(tr("Browse…"));
     connect(keyBrowse, &QPushButton::clicked, this, &ConnectionDialog::browseKey);
 
     m_passphrase = new QLineEdit;
     m_passphrase->setEchoMode(QLineEdit::Password);
-    m_passphrase->setPlaceholderText(QStringLiteral("optional; asked when connecting"));
+    m_passphrase->setPlaceholderText(tr("optional; asked when connecting"));
     m_passphrase->setClearButtonEnabled(true);
 
     m_command = new QLineEdit;
@@ -79,15 +79,15 @@ ConnectionDialog::ConnectionDialog(QWidget *parent)
     m_arguments = new QLineEdit;
     m_arguments->setPlaceholderText(QStringLiteral("/k chcp 65001>nul"));
     m_workingDir = new QLineEdit;
-    m_workingDir->setPlaceholderText(QStringLiteral("optional; defaults to the user profile"));
-    QPushButton *dirBrowse = new QPushButton(QStringLiteral("Browse…"));
+    m_workingDir->setPlaceholderText(tr("optional; defaults to the user profile"));
+    QPushButton *dirBrowse = new QPushButton(tr("Browse…"));
     connect(dirBrowse, &QPushButton::clicked, this, &ConnectionDialog::browseWorkingDir);
 
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
 
     QFormLayout *topForm = new QFormLayout;
     topForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    topForm->addRow(QStringLiteral("Name"), m_name);
+    topForm->addRow(tr("Name"), m_name);
     topForm->addRow(QStringLiteral("ConnectionProtocol"), m_protocol);
     mainLayout->addLayout(topForm);
 
@@ -95,16 +95,16 @@ ConnectionDialog::ConnectionDialog(QWidget *parent)
     m_remoteGroup = new QWidget;
     QVBoxLayout *remoteLayout = new QVBoxLayout(m_remoteGroup);
     remoteLayout->setContentsMargins(0, 8, 0, 0);
-    remoteLayout->addWidget(makeRow(QStringLiteral("Host"), m_host));
-    remoteLayout->addWidget(makeRow(QStringLiteral("Port"), m_port));
-    remoteLayout->addWidget(makeRow(QStringLiteral("Username"), m_user));
-    m_authRow = makeRow(QStringLiteral("Authentication"), m_auth);
+    remoteLayout->addWidget(makeRow(tr("Host"), m_host));
+    remoteLayout->addWidget(makeRow(tr("Port"), m_port));
+    remoteLayout->addWidget(makeRow(tr("Username"), m_user));
+    m_authRow = makeRow(tr("Authentication"), m_auth);
     remoteLayout->addWidget(m_authRow);
-    m_passwordRow = makeRow(QStringLiteral("Password"), m_password);
+    m_passwordRow = makeRow(tr("Password"), m_password);
     remoteLayout->addWidget(m_passwordRow);
-    m_keyRow = makeRow(QStringLiteral("Private key"), m_keyPath, keyBrowse);
+    m_keyRow = makeRow(tr("Private key"), m_keyPath, keyBrowse);
     remoteLayout->addWidget(m_keyRow);
-    m_passphraseRow = makeRow(QStringLiteral("Passphrase"), m_passphrase);
+    m_passphraseRow = makeRow(tr("Passphrase"), m_passphrase);
     remoteLayout->addWidget(m_passphraseRow);
     mainLayout->addWidget(m_remoteGroup);
 
@@ -112,23 +112,23 @@ ConnectionDialog::ConnectionDialog(QWidget *parent)
     m_localGroup = new QWidget;
     QVBoxLayout *localLayout = new QVBoxLayout(m_localGroup);
     localLayout->setContentsMargins(0, 8, 0, 0);
-    localLayout->addWidget(makeRow(QStringLiteral("Command"), m_command));
-    localLayout->addWidget(makeRow(QStringLiteral("Arguments"), m_arguments));
-    localLayout->addWidget(makeRow(QStringLiteral("Working dir"), m_workingDir, dirBrowse));
+    localLayout->addWidget(makeRow(tr("Command"), m_command));
+    localLayout->addWidget(makeRow(tr("Arguments"), m_arguments));
+    localLayout->addWidget(makeRow(tr("Working dir"), m_workingDir, dirBrowse));
     mainLayout->addWidget(m_localGroup);
 
-    QLabel *hint = new QLabel(QStringLiteral(
+    QLabel *hint = new QLabel(tr(
         "Passwords and passphrases are kept in memory for this session only and are never written to disk."));
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color: palette(mid);"));
     mainLayout->addWidget(hint);
 
-    m_connectAfter = new QCheckBox(QStringLiteral("Connect after saving"));
+    m_connectAfter = new QCheckBox(tr("Connect after saving"));
     m_connectAfter->setChecked(true);
     mainLayout->addWidget(m_connectAfter);
 
     QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Save"));
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Save"));
     connect(buttons, &QDialogButtonBox::accepted, this, &ConnectionDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &ConnectionDialog::reject);
     mainLayout->addWidget(buttons);
@@ -147,7 +147,7 @@ void ConnectionDialog::setProfile(const ConnectionProfile &profile, bool isNew)
     m_updating = true;
     m_isNew = isNew;
     m_id = isNew ? QString() : profile.id;
-    setWindowTitle(isNew ? QStringLiteral("New Connection") : QStringLiteral("Edit Connection"));
+    setWindowTitle(isNew ? tr("New Connection") : tr("Edit Connection"));
 
     m_name->setText(profile.name);
     const int protocolIndex = m_protocol->findData(int(profile.protocol));
@@ -257,8 +257,8 @@ void ConnectionDialog::browseKey()
 {
     const QString start = QFileInfo(m_keyPath->text().trimmed()).absolutePath();
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Select Private Key"), start.isEmpty() ? QDir::homePath() : start,
-        QStringLiteral("All files (*)"));
+        this, tr("Select Private Key"), start.isEmpty() ? QDir::homePath() : start,
+        tr("All files (*)"));
     if (!path.isEmpty())
         m_keyPath->setText(QDir::toNativeSeparators(path));
 }
@@ -267,7 +267,7 @@ void ConnectionDialog::browseWorkingDir()
 {
     const QString start = m_workingDir->text().trimmed();
     const QString path = QFileDialog::getExistingDirectory(
-        this, QStringLiteral("Select Working Directory"), start.isEmpty() ? QDir::homePath() : start);
+        this, tr("Select Working Directory"), start.isEmpty() ? QDir::homePath() : start);
     if (!path.isEmpty())
         m_workingDir->setText(QDir::toNativeSeparators(path));
 }
@@ -276,43 +276,43 @@ void ConnectionDialog::accept()
 {
     const ConnectionProfile candidate = profile();
     if (candidate.name.trimmed().isEmpty()) {
-        QMessageBox::warning(this, windowTitle(), QStringLiteral("Please enter a name for this connection."));
+        QMessageBox::warning(this, windowTitle(), tr("Please enter a name for this connection."));
         m_name->setFocus();
         return;
     }
     if (candidate.protocol != ConnectionProtocol::Local) {
         if (candidate.host.isEmpty()) {
-            QMessageBox::warning(this, windowTitle(), QStringLiteral("Please enter the host to connect to."));
+            QMessageBox::warning(this, windowTitle(), tr("Please enter the host to connect to."));
             m_host->setFocus();
             return;
         }
         if (candidate.port == 0) {
-            QMessageBox::warning(this, windowTitle(), QStringLiteral("Please enter a valid port."));
+            QMessageBox::warning(this, windowTitle(), tr("Please enter a valid port."));
             m_port->setFocus();
             return;
         }
         if (candidate.protocol == ConnectionProtocol::Ssh) {
             if (candidate.sshAuth == SshAuth::Password && candidate.username.isEmpty()) {
-                QMessageBox::warning(this, windowTitle(), QStringLiteral("Please enter the SSH username."));
+                QMessageBox::warning(this, windowTitle(), tr("Please enter the SSH username."));
                 m_user->setFocus();
                 return;
             }
             if (candidate.sshAuth == SshAuth::PrivateKey) {
                 if (candidate.privateKeyPath.isEmpty()) {
-                    QMessageBox::warning(this, windowTitle(), QStringLiteral("Please select a private key file."));
+                    QMessageBox::warning(this, windowTitle(), tr("Please select a private key file."));
                     m_keyPath->setFocus();
                     return;
                 }
                 if (!QFileInfo::exists(candidate.privateKeyPath)) {
                     QMessageBox::warning(this, windowTitle(),
-                                         QStringLiteral("Private key file does not exist:\n%1").arg(candidate.privateKeyPath));
+                                         tr("Private key file does not exist:\n%1").arg(candidate.privateKeyPath));
                     m_keyPath->setFocus();
                     return;
                 }
             }
         }
     } else if (candidate.localCommand.isEmpty()) {
-        QMessageBox::warning(this, windowTitle(), QStringLiteral("Please enter a command to run."));
+        QMessageBox::warning(this, windowTitle(), tr("Please enter a command to run."));
         m_command->setFocus();
         return;
     }

@@ -169,6 +169,8 @@ add_executable(windterm_demo
     demo/CrashHandler.h
     demo/Logging.cpp
     demo/Logging.h
+    demo/Localization.cpp
+    demo/Localization.h
     demo/MainWindow.cpp
     demo/MainWindow.h
     demo/PerformanceMonitor.cpp
