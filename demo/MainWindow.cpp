@@ -77,6 +77,9 @@ const char kActSftpTransfer[] = "actSftpTransfer";
 const char kActFind[] = "actFind";
 const char kActAbout[] = "actAbout";
 
+// Extra item data role: true for protocol group header rows in the sidebar.
+const int kSidebarGroupRole = Qt::UserRole + 1;
+
 QString formatByteCount(quint64 bytes) {
 	const char *units[] = { "B", "KB", "MB", "GB", "TB" };
 	double value = static_cast<double>(bytes);
@@ -98,6 +101,16 @@ QPlainTextEdit *createMonospaceOutput(QWidget *parent) {
 	font.setPointSize(10);
 	edit->setFont(font);
 	return edit;
+}
+
+// Group headers are disabled and non-selectable; profile rows carry the id.
+bool isProfileSidebarItem(const QListWidgetItem *item) {
+	return item && !item->data(kSidebarGroupRole).toBool();
+}
+
+QString sidebarGroupLabel(ConnectionProtocol protocol, int count) {
+	return QString::fromUtf8("\xE2\x96\xBE ") + ConnectionProfile::protocolDisplayName(protocol)
+		   + QStringLiteral(" (%1)").arg(count);
 }
 
 QString telnetStateName(TelnetOptionState state) {
@@ -539,20 +552,47 @@ void MainWindow::rebuildConnectionList(const QString &selectId) {
 	if (!m_connectionList)
 		return;
 
+	const QVector<ConnectionProfile> &profiles = m_store->profiles();
+
 	m_connectionList->blockSignals(true);
 	m_connectionList->clear();
-	for (const ConnectionProfile &profile : m_store->profiles()) {
-		const QString label = QStringLiteral("%1\n%2 · %3")
-								  .arg(profile.name,
-									   ConnectionProfile::protocolDisplayName(profile.protocol),
-									   profile.endpointText());
-		QListWidgetItem *item = new QListWidgetItem(label, m_connectionList);
-		item->setData(Qt::UserRole, profile.id);
-		item->setToolTip(profile.summary());
+	const ConnectionProtocol groups[] = { ConnectionProtocol::Local, ConnectionProtocol::Ssh,
+										  ConnectionProtocol::Telnet, ConnectionProtocol::RawTcp };
+	for (ConnectionProtocol protocol : groups) {
+		int count = 0;
+		for (const ConnectionProfile &profile : profiles) {
+			if (profile.protocol == protocol)
+				++count;
+		}
+		if (count == 0)
+			continue;
+
+		// Group header row: bold, disabled, non-selectable, no profile id.
+		QListWidgetItem *header = new QListWidgetItem(sidebarGroupLabel(protocol, count), m_connectionList);
+		header->setData(Qt::UserRole, QString());
+		header->setData(kSidebarGroupRole, true);
+		header->setFlags(Qt::NoItemFlags);
+		QFont headerFont = m_connectionList->font();
+		headerFont.setBold(true);
+		header->setFont(headerFont);
+		header->setForeground(palette().brush(QPalette::Mid));
+		header->setSizeHint(QSize(0, 24));
+
+		for (const ConnectionProfile &profile : profiles) {
+			if (profile.protocol != protocol)
+				continue;
+			const QString label = QStringLiteral("    %1\n    %2")
+									  .arg(profile.name, profile.endpointText());
+			QListWidgetItem *item = new QListWidgetItem(label, m_connectionList);
+			item->setData(Qt::UserRole, profile.id);
+			item->setData(kSidebarGroupRole, false);
+			item->setToolTip(profile.summary());
+		}
 	}
 	if (!selectId.isEmpty()) {
 		for (int i = 0; i < m_connectionList->count(); ++i) {
-			if (m_connectionList->item(i)->data(Qt::UserRole).toString() == selectId) {
+			QListWidgetItem *item = m_connectionList->item(i);
+			if (isProfileSidebarItem(item) && item->data(Qt::UserRole).toString() == selectId) {
 				m_connectionList->setCurrentRow(i);
 				break;
 			}
@@ -566,14 +606,15 @@ QString MainWindow::selectedProfileId() const {
 	if (!m_connectionList)
 		return QString();
 	const QListWidgetItem *item = m_connectionList->currentItem();
-	return item ? item->data(Qt::UserRole).toString() : QString();
+	return isProfileSidebarItem(item) ? item->data(Qt::UserRole).toString() : QString();
 }
 
 void MainWindow::selectProfile(const QString &id) {
 	if (!m_connectionList || id.isEmpty())
 		return;
 	for (int i = 0; i < m_connectionList->count(); ++i) {
-		if (m_connectionList->item(i)->data(Qt::UserRole).toString() == id) {
+		QListWidgetItem *item = m_connectionList->item(i);
+		if (isProfileSidebarItem(item) && item->data(Qt::UserRole).toString() == id) {
 			m_connectionList->setCurrentRow(i);
 			break;
 		}
@@ -672,7 +713,7 @@ void MainWindow::onConnectSelected() {
 
 void MainWindow::showConnectionContextMenu(const QPoint &pos) {
 	QListWidgetItem *item = m_connectionList->itemAt(pos);
-	if (!item)
+	if (!isProfileSidebarItem(item))
 		return;
 	m_connectionList->setCurrentItem(item);
 
@@ -770,8 +811,14 @@ void MainWindow::onDeleteConnection() {
 	QString saveError;
 	if (!m_store->save(&saveError) && !saveError.isEmpty())
 		statusBar()->showMessage(saveError, 8000);
-	if (m_connectionList && m_connectionList->count() > 0)
-		m_connectionList->setCurrentRow(0);
+	if (m_connectionList) {
+		for (int i = 0; i < m_connectionList->count(); ++i) {
+			if (isProfileSidebarItem(m_connectionList->item(i))) {
+				m_connectionList->setCurrentRow(i);
+				break;
+			}
+		}
+	}
 	updateActions();
 }
 
