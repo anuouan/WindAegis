@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(WindTermComponents
-    VERSION 0.1.0
-    DESCRIPTION "Buildable subset of the WindTerm open-source repository"
+project(WindAegis
+    VERSION 1.0.0
+    DESCRIPTION "Terminal application built on the open-source WindTerm components"
     LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -81,9 +81,9 @@ set(WT_COMMON_DEFINITIONS
     _UNICODE)
 
 # ---------------------------------------------------------------------------
-# windterm_utility: Cryptography, thread local storage and small containers.
+# windaegis_utility: Cryptography, thread local storage and small containers.
 # ---------------------------------------------------------------------------
-add_library(windterm_utility STATIC
+add_library(windaegis_utility STATIC
     src/Utility/CircularBuffer.h
     src/Utility/Cryptographic.cpp
     src/Utility/Cryptographic.h
@@ -93,27 +93,27 @@ add_library(windterm_utility STATIC
     src/Utility/ThreadLocal.cpp
     src/Utility/ThreadLocal.h
 )
-target_include_directories(windterm_utility
+target_include_directories(windaegis_utility
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/Utility"
     PRIVATE "${WT_DEPS_ROOT}/include")
-target_link_libraries(windterm_utility PUBLIC Qt5::Core)
-target_compile_definitions(windterm_utility PUBLIC ${WT_COMMON_DEFINITIONS})
+target_link_libraries(windaegis_utility PUBLIC Qt5::Core)
+target_compile_definitions(windaegis_utility PUBLIC ${WT_COMMON_DEFINITIONS})
 
 # ---------------------------------------------------------------------------
-# windterm_protocols: Telnet protocol helpers.
+# windaegis_protocols: Telnet protocol helpers.
 # ---------------------------------------------------------------------------
-add_library(windterm_protocols STATIC
+add_library(windaegis_protocols STATIC
     src/Protocols/Protocol.h
     src/Protocols/TelnetProtocol.cpp
     src/Protocols/TelnetProtocol.h
 )
-target_include_directories(windterm_protocols
+target_include_directories(windaegis_protocols
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/Protocols")
-target_link_libraries(windterm_protocols PUBLIC Qt5::Core)
-target_compile_definitions(windterm_protocols PUBLIC ${WT_COMMON_DEFINITIONS})
+target_link_libraries(windaegis_protocols PUBLIC Qt5::Core)
+target_compile_definitions(windaegis_protocols PUBLIC ${WT_COMMON_DEFINITIONS})
 
 # ---------------------------------------------------------------------------
-# windterm_pty: ConPTY based pseudo terminal (Windows only).
+# windaegis_pty: ConPTY based pseudo terminal (Windows only).
 # ---------------------------------------------------------------------------
 set(WT_PTY_SOURCES
     src/Pty/Pty.cpp
@@ -127,22 +127,22 @@ if(WIN32)
         src/Pty/ConPtyApi.h)
 endif()
 
-add_library(windterm_pty STATIC ${WT_PTY_SOURCES})
-target_include_directories(windterm_pty
+add_library(windaegis_pty STATIC ${WT_PTY_SOURCES})
+target_include_directories(windaegis_pty
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/Pty"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/Utility")
-target_link_libraries(windterm_pty PUBLIC Qt5::Core)
-target_compile_definitions(windterm_pty PUBLIC ${WT_COMMON_DEFINITIONS})
+target_link_libraries(windaegis_pty PUBLIC Qt5::Core)
+target_compile_definitions(windaegis_pty PUBLIC ${WT_COMMON_DEFINITIONS})
 if(WIN32)
-    target_compile_definitions(windterm_pty PUBLIC
+    target_compile_definitions(windaegis_pty PUBLIC
         _WIN32_WINNT=0x0A00
         COMPILE_CONPTY_ENABLED=1)
 endif()
 
 # ---------------------------------------------------------------------------
-# windterm_widgets: ScrollBar, Splitter and PopupWidget.
+# windaegis_widgets: ScrollBar, Splitter and PopupWidget.
 # ---------------------------------------------------------------------------
-add_library(windterm_widgets STATIC
+add_library(windaegis_widgets STATIC
     src/Widgets/PopupWidget.cpp
     src/Widgets/PopupWidget.h
     src/Widgets/ScrollBar.cpp
@@ -150,15 +150,15 @@ add_library(windterm_widgets STATIC
     src/Widgets/Splitter.cpp
     src/Widgets/Splitter.h
 )
-target_include_directories(windterm_widgets
+target_include_directories(windaegis_widgets
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/Widgets")
-target_link_libraries(windterm_widgets PUBLIC Qt5::Widgets)
-target_compile_definitions(windterm_widgets PUBLIC ${WT_COMMON_DEFINITIONS})
+target_link_libraries(windaegis_widgets PUBLIC Qt5::Widgets)
+target_compile_definitions(windaegis_widgets PUBLIC ${WT_COMMON_DEFINITIONS})
 
 # ---------------------------------------------------------------------------
-# Runnable demo application.
+# WindAegis application.
 # ---------------------------------------------------------------------------
-add_executable(windterm_demo
+add_executable(WindAegis
     demo/ConnectionDialog.cpp
     demo/ConnectionDialog.h
     demo/ConnectionProfile.cpp
@@ -198,7 +198,7 @@ add_executable(windterm_demo
     demo/terminal/TerminalView.h
 )
 
-target_include_directories(windterm_demo PRIVATE
+target_include_directories(WindAegis PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/demo"
     "${CMAKE_CURRENT_SOURCE_DIR}/demo/session"
     "${CMAKE_CURRENT_SOURCE_DIR}/demo/terminal"
@@ -207,17 +207,17 @@ target_include_directories(windterm_demo PRIVATE
     "${WT_LIBSSH_BUILD_DIR}/include"
     "${WT_DEPS_ROOT}/include")
 
-target_compile_definitions(windterm_demo PRIVATE
+target_compile_definitions(WindAegis PRIVATE
     ${WT_COMMON_DEFINITIONS}
     LIBSSH_STATIC
     _WIN32_WINNT=0x0A00
     COMPILE_CONPTY_ENABLED=1)
 
-target_link_libraries(windterm_demo PRIVATE
-    windterm_widgets
-    windterm_pty
-    windterm_protocols
-    windterm_utility
+target_link_libraries(WindAegis PRIVATE
+    windaegis_widgets
+    windaegis_pty
+    windaegis_protocols
+    windaegis_utility
     "${WT_LIBSSH_LIBRARY}"
     "${WT_ONIGMO_LIBRARY}"
     "${WT_MBEDCRYPTO_LIBRARY}"
@@ -241,24 +241,24 @@ if(WIN32)
         get_filename_component(_wt_qt_bin_dir "${_wt_qmake}" DIRECTORY)
         find_program(WT_WINDEPLOYQT windeployqt HINTS "${_wt_qt_bin_dir}")
         if(WT_WINDEPLOYQT)
-            add_custom_command(TARGET windterm_demo POST_BUILD
+            add_custom_command(TARGET WindAegis POST_BUILD
                 COMMAND "${WT_WINDEPLOYQT}"
                         --no-translations
                         --no-system-d3d-compiler
                         --no-opengl-sw
-                        "$<TARGET_FILE:windterm_demo>"
+                        "$<TARGET_FILE:WindAegis>"
                 # Qt's built-in font database looks for lib/fonts next to the
                 # executable and warns on every font query when it is missing.
                 # Fonts are resolved from the OS on Windows, so an empty
                 # directory is enough to keep the logs quiet.
                 COMMAND "${CMAKE_COMMAND}" -E make_directory
-                        "$<TARGET_FILE_DIR:windterm_demo>/lib/fonts"
-                COMMENT "Deploying Qt runtime for windterm_demo")
+                        "$<TARGET_FILE_DIR:WindAegis>/lib/fonts"
+                COMMENT "Deploying Qt runtime for WindAegis")
         else()
             # windeployqt is not part of every Qt installation (it is a
             # separate component in the Qt online installer).  Copy the
             # minimal runtime manually: Qt DLLs, the MinGW runtime and the
-            # platform/style plugins needed by the demo.
+            # platform/style plugins needed by the application.
             get_filename_component(_wt_qt_prefix "${_wt_qt_bin_dir}/.." ABSOLUTE)
             get_filename_component(_wt_mingw_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
             set(_wt_runtime_dlls
@@ -269,23 +269,23 @@ if(WIN32)
                 "${_wt_mingw_bin}/libgcc_s_seh-1.dll"
                 "${_wt_mingw_bin}/libstdc++-6.dll"
                 "${_wt_mingw_bin}/libwinpthread-1.dll")
-            add_custom_command(TARGET windterm_demo POST_BUILD
+            add_custom_command(TARGET WindAegis POST_BUILD
                 COMMAND "${CMAKE_COMMAND}" -E make_directory
-                        "$<TARGET_FILE_DIR:windterm_demo>/platforms"
-                        "$<TARGET_FILE_DIR:windterm_demo>/styles"
-                        "$<TARGET_FILE_DIR:windterm_demo>/lib/fonts"
+                        "$<TARGET_FILE_DIR:WindAegis>/platforms"
+                        "$<TARGET_FILE_DIR:WindAegis>/styles"
+                        "$<TARGET_FILE_DIR:WindAegis>/lib/fonts"
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                         ${_wt_runtime_dlls}
-                        "$<TARGET_FILE_DIR:windterm_demo>"
+                        "$<TARGET_FILE_DIR:WindAegis>"
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                         "${_wt_qt_prefix}/plugins/platforms/qwindows.dll"
                         "${_wt_qt_prefix}/plugins/platforms/qoffscreen.dll"
                         "${_wt_qt_prefix}/plugins/platforms/qminimal.dll"
-                        "$<TARGET_FILE_DIR:windterm_demo>/platforms"
+                        "$<TARGET_FILE_DIR:WindAegis>/platforms"
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                         "${_wt_qt_prefix}/plugins/styles/qwindowsvistastyle.dll"
-                        "$<TARGET_FILE_DIR:windterm_demo>/styles"
-                COMMENT "Copying Qt runtime for windterm_demo")
+                        "$<TARGET_FILE_DIR:WindAegis>/styles"
+                COMMENT "Copying Qt runtime for WindAegis")
         endif()
     endif()
 endif()

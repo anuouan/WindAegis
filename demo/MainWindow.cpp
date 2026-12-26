@@ -133,7 +133,7 @@ QString telnetStateName(TelnetOptionState state) {
 MainWindow::MainWindow(QWidget *parent, int perfHeartbeatMs)
 	: QMainWindow(parent) {
 	setObjectName(QStringLiteral("mainWindow"));
-	setWindowTitle(tr("WindTerm Terminal (Qt %1, libssh %2)")
+	setWindowTitle(tr("WindAegis Terminal (Qt %1, libssh %2)")
 					   .arg(QString::fromLatin1(qVersion()), SshSession::libsshVersion()));
 	resize(1200, 780);
 
@@ -337,7 +337,7 @@ QWidget *MainWindow::createWelcomePage() {
 	QVBoxLayout *outer = new QVBoxLayout(page);
 	outer->addStretch(1);
 
-	QLabel *title = new QLabel(tr("WindTerm Terminal"), page);
+	QLabel *title = new QLabel(tr("WindAegis Terminal"), page);
 	QFont titleFont = title->font();
 	titleFont.setPointSize(qMax(20, titleFont.pointSize() + 10));
 	titleFont.setBold(true);
@@ -1606,15 +1606,15 @@ void MainWindow::onShowWidgets() {
 
 void MainWindow::onAbout() {
 	const QString text = tr(
-		"<h3>WindTerm Terminal Demo</h3>"
-		"<p>A terminal connection front-end built on the open-source WindTerm components.</p>"
+		"<h3>WindAegis Terminal</h3>"
+		"<p>A terminal application built on the open-source WindTerm components.</p>"
 		"<p><b>Qt:</b> %1<br>"
 		"<b>libssh:</b> %2</p>"
 		"<p>Transports: Local shell (ConPTY), SSH (libssh/MbedTLS), Telnet (RFC 854), raw TCP.<br>"
 		"Connection profiles: %3</p>")
 							 .arg(QString::fromLatin1(qVersion()), SshSession::libsshVersion(),
 								  QDir::toNativeSeparators(m_store ? m_store->filePath() : QString()));
-	QMessageBox::about(this, tr("About WindTerm Terminal"), text);
+	QMessageBox::about(this, tr("About WindAegis Terminal"), text);
 }
 
 // ---------------------------------------------------------------------------
@@ -1706,7 +1706,7 @@ QWidget *MainWindow::createCryptoUtilitiesTab() {
 	QGroupBox *cryptoGroup = new QGroupBox(tr("Cryptographic: PBKDF2 (HMAC-SHA3-512, 100000 rounds) + AES-256-CBC"), tab);
 	QVBoxLayout *cryptoLayout = new QVBoxLayout(cryptoGroup);
 	QHBoxLayout *cryptoRow = new QHBoxLayout;
-	m_cryptoPassword = new QLineEdit(QStringLiteral("windterm"), cryptoGroup);
+	m_cryptoPassword = new QLineEdit(QStringLiteral("windaegis"), cryptoGroup);
 	QPushButton *cryptoButton = new QPushButton(tr("Run encrypt/decrypt round-trip"), cryptoGroup);
 	cryptoRow->addWidget(new QLabel(tr("Password:"), cryptoGroup));
 	cryptoRow->addWidget(m_cryptoPassword, 1);
@@ -1722,7 +1722,7 @@ QWidget *MainWindow::createCryptoUtilitiesTab() {
 	QVBoxLayout *regexLayout = new QVBoxLayout(regexGroup);
 	QHBoxLayout *regexRow = new QHBoxLayout;
 	QPushButton *regexButton = new QPushButton(tr("Run regex demo"), regexGroup);
-	regexRow->addWidget(new QLabel(tr("Pattern: ([A-Za-z_]+)-([0-9]+)  on  \"release-windterm-2026 build-42\""), regexGroup), 1);
+	regexRow->addWidget(new QLabel(tr("Pattern: ([A-Za-z_]+)-([0-9]+)  on  \"release-windaegis-2026 build-42\""), regexGroup), 1);
 	regexRow->addWidget(regexButton);
 	regexLayout->addLayout(regexRow);
 	m_regexOutput = createMonospaceOutput(regexGroup);
@@ -1735,7 +1735,7 @@ QWidget *MainWindow::createCryptoUtilitiesTab() {
 	QVBoxLayout *utilityLayout = new QVBoxLayout(utilityGroup);
 	QHBoxLayout *utilityRow = new QHBoxLayout;
 	QPushButton *utilityButton = new QPushButton(tr("Run utility checks"), utilityGroup);
-	utilityRow->addWidget(new QLabel(tr("Exercises the WindTerm utility templates."), utilityGroup), 1);
+	utilityRow->addWidget(new QLabel(tr("Exercises the WindAegis utility templates."), utilityGroup), 1);
 	utilityRow->addWidget(utilityButton);
 	utilityLayout->addLayout(utilityRow);
 	m_utilityOutput = createMonospaceOutput(utilityGroup);
@@ -1755,7 +1755,7 @@ void MainWindow::runCryptoDemo() {
 	const QByteArray password = passwordText.toUtf8();
 	const QByteArray salt = Cryptographic::salt();
 	const QByteArray key = Cryptographic::pbkdf2(password, salt);
-	const QByteArray plain = QString::fromUtf8("WindTerm AES-256-CBC demo \xE4\xBD\xA0\xE5\xA5\xBD").toUtf8();
+	const QByteArray plain = QString::fromUtf8("WindAegis AES-256-CBC demo \xE4\xBD\xA0\xE5\xA5\xBD").toUtf8();
 	const QByteArray encrypted = Cryptographic::encrypt(plain, key);
 	const QByteArray decrypted = Cryptographic::decrypt(encrypted, key);
 	const QByteArray wrongKey = Cryptographic::pbkdf2(QByteArrayLiteral("wrong-password"), salt);
@@ -1780,7 +1780,7 @@ void MainWindow::runRegexDemo() {
 	if (!m_regexOutput)
 		return;
 	const QByteArray pattern = QByteArrayLiteral("([A-Za-z_]+)-([0-9]+)");
-	const QByteArray subject = QByteArrayLiteral("release-windterm-2026 build-42");
+	const QByteArray subject = QByteArrayLiteral("release-windaegis-2026 build-42");
 
 	QStringList lines;
 	lines << QStringLiteral("pattern: %1").arg(QString::fromLatin1(pattern));
@@ -1940,7 +1940,7 @@ QWidget *MainWindow::createWidgetsTab() {
 
 	QPlainTextEdit *preview = new QPlainTextEdit(splitter);
 	preview->setReadOnly(true);
-	preview->setPlainText(QStringLiteral("// WindTerm Splitter demo\n"
+	preview->setPlainText(QStringLiteral("// WindAegis Splitter demo\n"
 										 "// The middle pane can be hidden and restored\n"
 										 "// through Splitter::hideIndex(1) / showIndex(1).\n"
 										 "splitter->hideIndex(1);\n"
@@ -2016,7 +2016,7 @@ void MainWindow::showWidgetsPopup() {
 
 	QWidget *content = new QWidget;
 	QVBoxLayout *contentLayout = new QVBoxLayout(content);
-	contentLayout->addWidget(new QLabel(tr("This is a WindTerm PopupWidget."), content));
+	contentLayout->addWidget(new QLabel(tr("This is a WindAegis PopupWidget."), content));
 	contentLayout->addWidget(new QLabel(tr("It is anchored to its parent button and\nfades in with a QGraphicsOpacityEffect."), content));
 	popup->setCentralWidget(content);
 	popup->show(PopupWidget::RightArea, PopupWidget::BottomArea);

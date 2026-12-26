@@ -144,7 +144,7 @@ QString defaultDumpDirectory()
 {
 	QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
 	if (base.isEmpty())
-		base = QDir::homePath() + QStringLiteral("/.windterm");
+		base = QDir::homePath() + QStringLiteral("/.windaegis");
 	return QDir(base).filePath(QStringLiteral("crash-dumps"));
 }
 

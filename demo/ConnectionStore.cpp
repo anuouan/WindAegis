@@ -19,6 +19,42 @@ QString newId()
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
 
+// Data saved by the previous application identity (WindTerm /
+// WindTermComponentsDemo) sits in a sibling directory of the current
+// WindAegis AppDataLocation (%APPDATA%/WindAegis/WindAegis).
+QString legacyDefaultFilePath()
+{
+    const QString currentDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (currentDir.isEmpty())
+        return QString();
+    const QString roamingDir = QDir::cleanPath(currentDir + QStringLiteral("/../.."));
+    return QDir(roamingDir).filePath(QStringLiteral("WindTerm/WindTermComponentsDemo/connections.json"));
+}
+
+bool migrateLegacyConnections(const QString &target)
+{
+    const QString legacy = legacyDefaultFilePath();
+    if (legacy.isEmpty() || !QFileInfo::exists(legacy))
+        return false;
+    QFile source(legacy);
+    if (!source.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray data = source.readAll();
+    source.close();
+    if (data.isEmpty())
+        return false;
+
+    const QFileInfo info(target);
+    QDir dir = info.absoluteDir();
+    if (!dir.exists() && !dir.mkpath(QStringLiteral(".")))
+        return false;
+    QSaveFile out(target);
+    if (!out.open(QIODevice::WriteOnly))
+        return false;
+    out.write(data);
+    return out.commit();
+}
+
 } // namespace
 
 ConnectionStore::ConnectionStore(QObject *parent)
@@ -31,7 +67,7 @@ QString ConnectionStore::defaultFilePath()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (dir.isEmpty())
-        dir = QDir::homePath() + QStringLiteral("/.windterm-demo");
+        dir = QDir::homePath() + QStringLiteral("/.windaegis");
     return QDir(dir).filePath(QStringLiteral("connections.json"));
 }
 
@@ -68,6 +104,9 @@ void ConnectionStore::seedDefaults()
 
 bool ConnectionStore::load(QString *error)
 {
+    if (m_filePath == defaultFilePath() && !QFileInfo::exists(m_filePath))
+        migrateLegacyConnections(m_filePath);
+
     QFile file(m_filePath);
     if (!file.exists()) {
         seedDefaults();

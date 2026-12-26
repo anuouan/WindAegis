@@ -12,8 +12,8 @@ struct TranslationEntry {
 
 const TranslationEntry kZhTranslations[] = {
 	// Application window, sidebar, menus and common actions.
-	{ "WindTerm Terminal", "WindTerm 终端" },
-	{ "WindTerm Terminal (Qt %1, libssh %2)", "WindTerm 终端 (Qt %1, libssh %2)" },
+	{ "WindAegis Terminal", "WindAegis 终端" },
+	{ "WindAegis Terminal (Qt %1, libssh %2)", "WindAegis 终端 (Qt %1, libssh %2)" },
 	{ "Connections", "连接" },
 	{ "Connect", "连接" },
 	{ "Connect to the selected profile (or double-click it)", "连接到所选配置（或双击列表项）" },
@@ -197,12 +197,12 @@ const TranslationEntry kZhTranslations[] = {
 	{ "Password:", "密码:" },
 	{ "Onigmo regular expressions", "Onigmo 正则表达式" },
 	{ "Run regex demo", "运行正则示例" },
-	{ "Pattern: ([A-Za-z_]+)-([0-9]+)  on  \"release-windterm-2026 build-42\"",
-	  "模式: ([A-Za-z_]+)-([0-9]+) 作用于 \"release-windterm-2026 build-42\"" },
+	{ "Pattern: ([A-Za-z_]+)-([0-9]+)  on  \"release-windaegis-2026 build-42\"",
+	  "模式: ([A-Za-z_]+)-([0-9]+) 作用于 \"release-windaegis-2026 build-42\"" },
 	{ "Utility components: CircularBuffer, MemoryPointer, ScopeGuard, ThreadLocal",
 	  "实用工具组件: CircularBuffer, MemoryPointer, ScopeGuard, ThreadLocal" },
 	{ "Run utility checks", "运行工具检查" },
-	{ "Exercises the WindTerm utility templates.", "运行 WindTerm 实用工具模板。" },
+	{ "Exercises the WindAegis utility templates.", "运行 WindAegis 实用工具模板。" },
 	{ "Splitter (hideIndex / showIndex):", "拆分器 (hideIndex / showIndex):" },
 	{ "3 panes", "3 个面板" },
 	{ "Middle pane toggleable", "中间面板可切换" },
@@ -210,12 +210,12 @@ const TranslationEntry kZhTranslations[] = {
 	{ "ScrollBar with 64-bit range 0 .. 10,000,000,000:", "64 位范围滚动条 0 .. 10,000,000,000:" },
 	{ "value = %1 / %2", "值 = %1 / %2" },
 	{ "Show PopupWidget", "显示 PopupWidget" },
-	{ "This is a WindTerm PopupWidget.", "这是一个 WindTerm PopupWidget。" },
+	{ "This is a WindAegis PopupWidget.", "这是一个 WindAegis PopupWidget。" },
 	{ "It is anchored to its parent button and\nfades in with a QGraphicsOpacityEffect.",
 	  "它锚定在其父按钮上，\n并通过 QGraphicsOpacityEffect 淡入。" },
-	{ "<h3>WindTerm Terminal Demo</h3><p>A terminal connection front-end built on the open-source WindTerm components.</p><p><b>Qt:</b> %1<br><b>libssh:</b> %2</p><p>Transports: Local shell (ConPTY), SSH (libssh/MbedTLS), Telnet (RFC 854), raw TCP.<br>Connection profiles: %3</p>",
-	  "<h3>WindTerm 终端演示</h3><p>基于开源 WindTerm 组件构建的终端连接前端。</p><p><b>Qt:</b> %1<br><b>libssh:</b> %2</p><p>传输方式: 本地 Shell (ConPTY)、SSH (libssh/MbedTLS)、Telnet (RFC 854)、原始 TCP。<br>连接配置: %3</p>" },
-	{ "About WindTerm Terminal", "关于 WindTerm 终端" },
+	{ "<h3>WindAegis Terminal</h3><p>A terminal application built on the open-source WindTerm components.</p><p><b>Qt:</b> %1<br><b>libssh:</b> %2</p><p>Transports: Local shell (ConPTY), SSH (libssh/MbedTLS), Telnet (RFC 854), raw TCP.<br>Connection profiles: %3</p>",
+	  "<h3>WindAegis 终端</h3><p>基于开源 WindTerm 组件构建的终端应用。</p><p><b>Qt:</b> %1<br><b>libssh:</b> %2</p><p>传输方式: 本地 Shell (ConPTY)、SSH (libssh/MbedTLS)、Telnet (RFC 854)、原始 TCP。<br>连接配置: %3</p>" },
+	{ "About WindAegis Terminal", "关于 WindAegis 终端" },
 
 	// Local session.
 	{ "Local — %1", "本地 — %1" },
@@ -422,7 +422,7 @@ void LocalizationSupport::apply(QApplication *app, Language language) {
 	if (language == Language::Zh) {
 		app->installTranslator(&embeddedTranslator());
 	}
-	app->setProperty("windtermLanguage", name(language));
+	app->setProperty("windaegisLanguage", name(language));
 }
 
 Language LocalizationSupport::current(const QApplication *app) {
@@ -430,6 +430,6 @@ Language LocalizationSupport::current(const QApplication *app) {
 		return defaultLanguage();
 	}
 	Language language = defaultLanguage();
-	parse(app->property("windtermLanguage").toString(), &language);
+	parse(app->property("windaegisLanguage").toString(), &language);
 	return language;
 }

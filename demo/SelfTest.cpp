@@ -139,12 +139,12 @@ QString SelfTest::checkCryptographic() {
 		return QStringLiteral("salt() returned an empty value");
 	}
 
-	const QByteArray derived = Cryptographic::pbkdf2(QByteArrayLiteral("windterm-password"), salt);
+	const QByteArray derived = Cryptographic::pbkdf2(QByteArrayLiteral("windaegis-password"), salt);
 	if (derived.size() != 48) {
 		return QStringLiteral("pbkdf2() returned %1 bytes, expected 48").arg(derived.size());
 	}
 
-	const QByteArray plain = QString::fromUtf8("WindTerm self-test \xE4\xBD\xA0\xE5\xA5\xBD").toUtf8();
+	const QByteArray plain = QString::fromUtf8("WindAegis self-test \xE4\xBD\xA0\xE5\xA5\xBD").toUtf8();
 	const QByteArray encrypted = Cryptographic::encrypt(plain, derived);
 	if (encrypted.isEmpty()) {
 		return QStringLiteral("encrypt() returned an empty value");
@@ -528,7 +528,7 @@ QString SelfTest::checkLibssh() {
 
 	if (failure.isEmpty()) {
 		const char *host = "example.com";
-		const char *user = "windterm";
+		const char *user = "windaegis";
 		unsigned int port = 2222;
 		long timeout = 10;
 
@@ -582,7 +582,7 @@ QString SelfTest::checkConPty() {
 		asyncError = pty.errorString();
 	});
 
-	const QByteArray commands = QByteArrayLiteral("@echo off\r\necho WINDTERM_CONPTY_OK\r\n");
+	const QByteArray commands = QByteArrayLiteral("@echo off\r\necho WINDAEGIS_CONPTY_OK\r\n");
 	const qint64 written = pty.write(commands);
 	const bool resized = pty.resizeWindow(30, 100);
 
@@ -592,7 +592,7 @@ QString SelfTest::checkConPty() {
 	while (timer.elapsed() < 10000) {
 		QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 		output.append(pty.readAll());
-		if (output.contains("WINDTERM_CONPTY_OK")) {
+		if (output.contains("WINDAEGIS_CONPTY_OK")) {
 			break;
 		}
 		QThread::msleep(10);
@@ -610,7 +610,7 @@ QString SelfTest::checkConPty() {
 	if (!resizedBack) {
 		return QStringLiteral("resizeWindow(24, 80) failed");
 	}
-	if (!output.contains("WINDTERM_CONPTY_OK")) {
+	if (!output.contains("WINDAEGIS_CONPTY_OK")) {
 		// Show a short preview of what was received to make failures diagnosable.
 		QString preview = QString::fromUtf8(output.left(200));
 		preview.replace(QLatin1Char('\x1b'), QLatin1String("<ESC>"));
@@ -748,8 +748,8 @@ QString SelfTest::checkTerminalEmulator() {
 	}
 
 	// OSC window title.
-	emu.feed(QByteArrayLiteral("\x1b]0;WindTerm Title\x07"));
-	if (emu.title() != QStringLiteral("WindTerm Title")) {
+	emu.feed(QByteArrayLiteral("\x1b]0;WindAegis Title\x07"));
+	if (emu.title() != QStringLiteral("WindAegis Title")) {
 		return QStringLiteral("OSC title is '%1'").arg(emu.title());
 	}
 
@@ -1216,12 +1216,12 @@ QString SelfTest::checkLocalSession() {
 
 	// Build the marker from two pieces so the echoed command line does not
 	// already contain the full marker text.
-	session.write(QByteArrayLiteral("set A=WINDTERM_LOCAL\r\n"));
+	session.write(QByteArrayLiteral("set A=WINDAEGIS_LOCAL\r\n"));
 	session.write(QByteArrayLiteral("set B=_OK\r\n"));
 	session.write(QByteArrayLiteral("echo %A%%B%\r\n"));
 
 	const bool sawMarker = waitUntil([&]() {
-		return emulator.fullText().contains(QStringLiteral("WINDTERM_LOCAL_OK"));
+		return emulator.fullText().contains(QStringLiteral("WINDAEGIS_LOCAL_OK"));
 	}, 10000);
 	if (!sawMarker) {
 		QString preview = QString::fromUtf8(raw.left(400));
@@ -1425,7 +1425,7 @@ QString SelfTest::checkLogging() {
 			|| Log::levelTag(Log::Warning) != QStringLiteral("WARN")) {
 			return QStringLiteral("levelName/levelTag mismatch");
 		}
-		if (!Log::defaultLogFilePath().endsWith(QStringLiteral("windterm-demo.log"))) {
+		if (!Log::defaultLogFilePath().endsWith(QStringLiteral("windaegis.log"))) {
 			return QStringLiteral("unexpected default log file path: %1").arg(Log::defaultLogFilePath());
 		}
 
@@ -1448,7 +1448,7 @@ QString SelfTest::checkLogging() {
 		if (!data.contains("hello-logging")) {
 			return QStringLiteral("info message missing from log file");
 		}
-		if (!data.contains("[INFO]") || !data.contains("windterm.app")) {
+		if (!data.contains("[INFO]") || !data.contains("windaegis.app")) {
 			return QStringLiteral("log line format missing level/category");
 		}
 		if (data.contains("debug-must-be-filtered")) {
@@ -1637,7 +1637,7 @@ QString SelfTest::checkPerformanceMonitor() {
 			|| !log.contains("performance monitor stopped")) {
 			return QStringLiteral("monitor lifecycle lines missing from log");
 		}
-		if (!log.contains("windterm.perf")) {
+		if (!log.contains("windaegis.perf")) {
 			return QStringLiteral("performance category missing from log");
 		}
 		return QString();
@@ -1919,16 +1919,16 @@ int SelfTest::runSshProbe(QTextStream *out) {
 	const QString password = qEnvironmentVariable("WT_PROBE_PASSWORD");
 	const QString keyPath = qEnvironmentVariable("WT_PROBE_KEY");
 	const QString passphrase = qEnvironmentVariable("WT_PROBE_PASSPHRASE");
-	const QString marker = qEnvironmentVariable("WT_PROBE_MARKER", QStringLiteral("WINDTERM_SSH_PROBE_OK"));
+	const QString marker = qEnvironmentVariable("WT_PROBE_MARKER", QStringLiteral("WINDAEGIS_SSH_PROBE_OK"));
 	const QString command = qEnvironmentVariable(
-		"WT_PROBE_COMMAND", QStringLiteral("printf 'WINDTERM_SSH_PROBE_OK\\n'"));
+		"WT_PROBE_COMMAND", QStringLiteral("printf 'WINDAEGIS_SSH_PROBE_OK\\n'"));
 	const bool expectFail = !qEnvironmentVariable("WT_PROBE_EXPECT_FAIL").isEmpty();
 
 	QTemporaryDir tempDir;
 	QString knownHosts = qEnvironmentVariable("WT_PROBE_KNOWNHOSTS");
 	if (knownHosts.isEmpty()) {
 		knownHosts = tempDir.isValid() ? tempDir.filePath(QStringLiteral("known_hosts"))
-									   : QDir(QDir::tempPath()).filePath(QStringLiteral("windterm_probe_known_hosts"));
+									   : QDir(QDir::tempPath()).filePath(QStringLiteral("windaegis_probe_known_hosts"));
 	}
 	// Start from a clean known_hosts file unless the caller supplied one.
 	if (qEnvironmentVariable("WT_PROBE_KNOWNHOSTS").isEmpty()) {
@@ -2013,7 +2013,7 @@ int SelfTest::runSshProbe(QTextStream *out) {
 
 	auto dumpScreen = [out, &emulator, &raw]() {
 		*out << "---- terminal screen ----\n" << emulator.screenText() << "\n-------------------------\n";
-		if (!emulator.fullText().contains(QStringLiteral("WINDTERM_SSH_PROBE_OK"))) {
+		if (!emulator.fullText().contains(QStringLiteral("WINDAEGIS_SSH_PROBE_OK"))) {
 			QString preview = QString::fromUtf8(raw.left(400));
 			preview.replace(QLatin1Char('\x1b'), QLatin1String("<ESC>"));
 			preview.replace(QLatin1Char('\r'), QLatin1String("<CR>"));
@@ -2126,7 +2126,7 @@ int SelfTest::runSftpProbe(QTextStream *out) {
 	QString knownHosts = qEnvironmentVariable("WT_PROBE_KNOWNHOSTS");
 	if (knownHosts.isEmpty()) {
 		knownHosts = tempDir.isValid() ? tempDir.filePath(QStringLiteral("known_hosts"))
-		                               : QDir(QDir::tempPath()).filePath(QStringLiteral("windterm_sftp_probe_known_hosts"));
+		                               : QDir(QDir::tempPath()).filePath(QStringLiteral("windaegis_sftp_probe_known_hosts"));
 		QFile::remove(knownHosts);
 	}
 

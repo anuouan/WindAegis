@@ -12,11 +12,11 @@
 
 #include <cstdio>
 
-Q_LOGGING_CATEGORY(lcApp, "windterm.app")
-Q_LOGGING_CATEGORY(lcSession, "windterm.session")
-Q_LOGGING_CATEGORY(lcUi, "windterm.ui")
-Q_LOGGING_CATEGORY(lcTerm, "windterm.term")
-Q_LOGGING_CATEGORY(lcPerf, "windterm.perf")
+Q_LOGGING_CATEGORY(lcApp, "windaegis.app")
+Q_LOGGING_CATEGORY(lcSession, "windaegis.session")
+Q_LOGGING_CATEGORY(lcUi, "windaegis.ui")
+Q_LOGGING_CATEGORY(lcTerm, "windaegis.term")
+Q_LOGGING_CATEGORY(lcPerf, "windaegis.perf")
 
 namespace {
 
@@ -183,8 +183,8 @@ QString Log::defaultLogFilePath()
 {
 	QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
 	if (base.isEmpty())
-		base = QDir::homePath() + QStringLiteral("/.windterm");
-	return QDir(base).filePath(QStringLiteral("logs/windterm-demo.log"));
+		base = QDir::homePath() + QStringLiteral("/.windaegis");
+	return QDir(base).filePath(QStringLiteral("logs/windaegis.log"));
 }
 
 QString Log::levelName(Level level)
@@ -251,7 +251,7 @@ bool Log::parseLevel(const QString &name, Level *level)
 bool Log::init(const Options &options)
 {
 	// Keep our own debug categories enabled; the handler applies the level.
-	QLoggingCategory::setFilterRules(QStringLiteral("*.debug=false\nwindterm.*.debug=true\n"));
+	QLoggingCategory::setFilterRules(QStringLiteral("*.debug=false\nwindaegis.*.debug=true\n"));
 
 	bool ok = true;
 	QString warning;

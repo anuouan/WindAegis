@@ -119,14 +119,14 @@ void apply(QApplication *app, Theme theme) {
 		app->setPalette(lightPalette());
 		app->setStyleSheet(QString());
 	}
-	app->setProperty("windtermTheme", name(theme));
+	app->setProperty("windaegisTheme", name(theme));
 }
 
 Theme current(const QApplication *app) {
 	if (!app)
 		return Theme::Light;
 	Theme theme = Theme::Light;
-	parse(app->property("windtermTheme").toString(), &theme);
+	parse(app->property("windaegisTheme").toString(), &theme);
 	return theme;
 }
 

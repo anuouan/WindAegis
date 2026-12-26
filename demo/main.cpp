@@ -41,13 +41,31 @@ int main(int argc, char *argv[]) {
 	}
 
 	QApplication app(argc, argv);
-	QApplication::setOrganizationName(QStringLiteral("WindTerm"));
-	QApplication::setOrganizationDomain(QStringLiteral("windterm.org"));
-	QApplication::setApplicationName(QStringLiteral("WindTermComponentsDemo"));
+	QApplication::setOrganizationName(QStringLiteral("WindAegis"));
+	QApplication::setOrganizationDomain(QStringLiteral("windaegis.org"));
+	QApplication::setApplicationName(QStringLiteral("WindAegis"));
 	QApplication::setApplicationVersion(QStringLiteral("1.0.0"));
 
+	// Copy settings saved under the previous identity (WindTerm /
+	// WindTermComponentsDemo) the first time WindAegis starts, before any
+	// QSettings read below. The legacy store is left untouched.
+	int migratedLegacySettings = 0;
+	{
+		QSettings settings;
+		if (settings.allKeys().isEmpty()) {
+			const QSettings legacy(QStringLiteral("WindTerm"), QStringLiteral("WindTermComponentsDemo"));
+			const QStringList legacyKeys = legacy.allKeys();
+			for (const QString &key : legacyKeys)
+				settings.setValue(key, legacy.value(key));
+			if (!legacyKeys.isEmpty()) {
+				settings.sync();
+				migratedLegacySettings = legacyKeys.size();
+			}
+		}
+	}
+
 	QCommandLineParser parser;
-	parser.setApplicationDescription(QStringLiteral("WindTerm Terminal — open-source components demo"));
+	parser.setApplicationDescription(QStringLiteral("WindAegis — terminal application built on the open-source WindTerm components"));
 	parser.addHelpOption();
 	parser.addVersionOption();
 	const QCommandLineOption selfTestOption(
@@ -194,6 +212,10 @@ int main(int argc, char *argv[]) {
 			   .arg(QCoreApplication::applicationName(), QCoreApplication::applicationVersion(),
 					QString::fromLatin1(qVersion()), QSysInfo::prettyProductName())
 			   .arg(QCoreApplication::applicationPid());
+	if (migratedLegacySettings > 0)
+		qInfo(lcApp()).noquote()
+			<< QStringLiteral("migrated %1 legacy setting(s) from WindTerm/WindTermComponentsDemo")
+				   .arg(migratedLegacySettings);
 	qInfo(lcApp()).noquote()
 		<< QStringLiteral("logging initialized: file='%1' level=%2 console=%3")
 			   .arg(Log::currentFilePath().isEmpty() ? QStringLiteral("disabled") : Log::currentFilePath(),
